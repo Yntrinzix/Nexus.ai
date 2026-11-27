@@ -199,6 +199,30 @@ describe('createIpcHandlers', () => {
     expect(deps.focus).not.toHaveBeenCalled();
   });
 
+  // Risk: a gone session's reused tty focuses the wrong Terminal tab.
+  it('X2-002 AC24: isGone(id) true → not-found, focus NOT called', async () => {
+    const { deps } = setup();
+    const isGone = vi.fn((id: string) => id === 'a');
+    const h = createIpcHandlers({ ...deps, isGone });
+    expect(await h.focusSession('a')).toBe('not-found');
+    expect(isGone).toHaveBeenCalledWith('a');
+    expect(deps.focus).not.toHaveBeenCalled();
+  });
+
+  it('X2-002 AC24: isGone false → focus called', async () => {
+    const { deps } = setup();
+    const h = createIpcHandlers({ ...deps, isGone: () => false });
+    expect(await h.focusSession('a')).toBe('ok');
+    expect(deps.focus).toHaveBeenCalledWith('/dev/ttys004');
+  });
+
+  // Risk: callers without isGone stop being able to focus at all.
+  it('X2-002 AC24: isGone omitted → focus called (backwards compatible)', async () => {
+    const { deps, h } = setup();
+    expect(await h.focusSession('a')).toBe('ok');
+    expect(deps.focus).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['../x', 42, 'unknown', null])('AC32 dismissSession(%j) → false, no dismiss', (id) => {
     const { deps, h } = setup();
     expect(h.dismissSession(id)).toBe(false);

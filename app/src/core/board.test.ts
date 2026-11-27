@@ -4,8 +4,10 @@ import {
   derive,
   dismissKey,
   effectiveState,
+  expireDismissals,
   freezeOrder,
   isDead,
+  isDismissed,
   isPidReused,
   needsYouCount,
   parseLstart,
@@ -295,5 +297,47 @@ describe('liveness (AC10, NEW-5)', () => {
     expect(isPidReused('Fri Nov 27 09:15:03 2026', started)).toBe(false); // within slack
     expect(isPidReused('Fri Nov 27 09:15:05 2026', started)).toBe(true);
     expect(isPidReused('not a date', started)).toBe(false);
+  });
+});
+
+describe('X2-001 / AC40: dismissals expire on state change', () => {
+  // Risk: a dismissed 'done' row silently hides the result of a later turn.
+  it('X2-001 AC40: done → dismissed → thinking → done again is VISIBLE', () => {
+    const first = rec('a', { state: 'done', updated: NOW - 2 * MIN });
+    let dismissed = expireDismissals({ a: dismissKey(first) }, [first]);
+    expect(isDismissed(first, dismissed)).toBe(true);
+    expect(ids(derive([first], NOW, settings({ dismissed })).rows)).toEqual([]);
+
+    const thinking = rec('a', { state: 'thinking', updated: NOW - MIN });
+    dismissed = expireDismissals(dismissed, [thinking]);
+    expect(dismissed).toEqual({});
+
+    const again = rec('a', { state: 'done', updated: NOW });
+    dismissed = expireDismissals(dismissed, [again]);
+    expect(isDismissed(again, dismissed)).toBe(false);
+    expect(ids(derive([again], NOW, settings({ dismissed })).rows)).toEqual(['a']);
+  });
+
+  // Risk: dismissal is lost while the row is still in the dismissed state, so it pops back.
+  it('X2-001 AC40: unchanged key keeps the entry', () => {
+    const r = rec('a', { state: 'done' });
+    const key = dismissKey(r);
+    expect(expireDismissals({ a: key }, [rec('a', { state: 'done', updated: NOW + 1 })])).toEqual({
+      a: key,
+    });
+  });
+
+  // Risk: settings grow unbounded with dismissals for sessions that no longer exist.
+  it('X2-001 AC40: vanished session drops the entry', () => {
+    const key = dismissKey(rec('gone', { state: 'done' }));
+    expect(expireDismissals({ gone: key }, [rec('other')])).toEqual({});
+  });
+
+  // Risk: mutating persisted settings in place makes the save/no-op comparison lie.
+  it('X2-001 AC40: returns a new object, input untouched', () => {
+    const input = Object.freeze({ a: dismissKey(rec('a', { state: 'done' })) });
+    const out = expireDismissals(input, [rec('a', { state: 'thinking' })]);
+    expect(out).not.toBe(input);
+    expect(input).toEqual({ a: { state: 'done', needsYouSince: null } });
   });
 });

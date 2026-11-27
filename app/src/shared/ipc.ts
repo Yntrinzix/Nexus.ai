@@ -76,6 +76,8 @@ export const isTrustedSender = <WebContents, Frame>(
 
 export interface IpcDeps {
   record: (id: string) => SessionRecord | undefined;
+  /** Dead pid + detached tty: its tty may now belong to an unrelated tab. */
+  isGone?: (id: string) => boolean;
   focus: (tty: string) => Promise<FocusResult>;
   dismiss: (id: string, key: DismissKey) => void;
   settings: () => SettingsView;
@@ -87,6 +89,7 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
   focusSession: async (id: unknown): Promise<FocusReply> => {
     const record = isSessionId(id) ? deps.record(id) : undefined;
     if (!record) return 'invalid';
+    if (deps.isGone?.(record.sessionId)) return 'not-found';
     return record.tty ? deps.focus(record.tty) : 'not-found';
   },
   dismissSession: (id: unknown): boolean => {

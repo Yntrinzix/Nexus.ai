@@ -16,13 +16,12 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { type DismissKey, derive, effectiveState } from './core/board';
+import { type DismissKey, derive, effectiveState, expireDismissals } from './core/board';
 import { loadConfig } from './core/config';
 import type { SessionRecord } from './core/record';
 import { NotifyScheduler } from './core/scheduler';
 import {
   defaultSettings,
-  pruneDismissed,
   readSettings,
   type Settings,
   visibleBounds,
@@ -243,7 +242,7 @@ const onUpdate = (update: WatcherUpdate) => {
   goneIds = update.goneIds;
   for (const id of notifications.keys()) if (!records.has(id)) closeNotification(id);
 
-  const dismissed = pruneDismissed(settings.dismissed, new Set(records.keys()));
+  const dismissed = expireDismissals(settings.dismissed, records.values());
   if (Object.keys(dismissed).length !== Object.keys(settings.dismissed).length) {
     settings = { ...settings, dismissed };
     saveSettings();
@@ -263,6 +262,7 @@ const dismiss = (id: string, key: DismissKey) => {
 
 const handlers = createIpcHandlers({
   record: (id) => records.get(id),
+  isGone: (id) => goneIds.has(id),
   focus: async (tty) => {
     const result = await adapter.focus(tty);
     if (result === 'denied') log('focus.denied');

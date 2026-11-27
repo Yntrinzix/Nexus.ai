@@ -27,7 +27,10 @@ export const dismissKey = (record: SessionRecord): DismissKey => ({
 
 export interface BoardSettings {
   staleMs: number;
-  /** sessionId → (state, needsYouSince) at the time of dismissal; JSON-serialisable (AC40). */
+  /**
+   * sessionId → (state, needsYouSince) at the time of dismissal; JSON-serialisable (AC40).
+   * One-shot: the dismissal is forgotten once the row resurfaces.
+   */
   dismissed: Readonly<Record<string, DismissKey>>;
   /** Ids whose process is dead and tty detached (NEW-1). */
   goneIds: ReadonlySet<string>;
@@ -69,6 +72,18 @@ export const isDismissed = (record: SessionRecord, dismissed: BoardSettings['dis
     key.needsYouSince === (record.needsYouSince ?? null)
   );
 };
+
+/** Keeps only dismissals whose session still exists and still matches its key (AC40, one-shot). */
+export const expireDismissals = (
+  dismissed: BoardSettings['dismissed'],
+  records: Iterable<SessionRecord>,
+): Record<string, DismissKey> =>
+  Object.fromEntries(
+    [...records].flatMap((record) => {
+      const key = dismissed[record.sessionId];
+      return key && isDismissed(record, dismissed) ? [[record.sessionId, key] as const] : [];
+    }),
+  );
 
 const formatDuration = (ms: number) => {
   const minutes = Math.max(0, Math.floor(ms / MINUTE_MS));
