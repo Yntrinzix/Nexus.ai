@@ -1,0 +1,73 @@
+[
+ {
+  "event": "SessionStart",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "SessionStart",
+   "source": "startup"
+  }
+ },
+ {
+  "event": "UserPromptSubmit",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "run ls ~ and tell me the count"
+  }
+ },
+ {
+  "event": "Stop",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "Stop",
+   "stop_hook_active": false
+  }
+ },
+ {
+  "event": "UserPromptSubmit",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "ask me which colour I prefer, then reply"
+  }
+ },
+ {
+  "event": "Notification",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "Notification",
+   "message": "Which colour do you prefer?",
+   "notification_type": "ask_user_question"
+  }
+ },
+ {
+  "event": "Stop",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "Stop",
+   "stop_hook_active": false
+  }
+ },
+ {
+  "event": "SessionEnd",
+  "payload": {
+   "session_id": "bebca2ab-14bb-4e03-b7c8-ce391f5f5df0",
+   "cwd": "/tmp/nexus-fixture",
+   "permission_mode": "default",
+   "hook_event_name": "SessionEnd",
+   "reason": "prompt_input_exit"
+  }
+ }
+]

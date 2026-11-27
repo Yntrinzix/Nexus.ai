@@ -1,0 +1,16 @@
+appId: nz.archangel.nexus
+productName: Nexus
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - build/**/*
+  - package.json
+mac:
+  target: dir
+  category: public.app-category.developer-tools
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  extendInfo:
+    NSAppleEventsUsageDescription: Nexus selects the Terminal tab of the agent you click.

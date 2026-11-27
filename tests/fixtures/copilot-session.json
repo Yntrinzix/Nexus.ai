@@ -1,0 +1,93 @@
+[
+ {
+  "event": "userPromptSubmitted",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734173479,
+   "cwd": "/tmp/nexus-fixture",
+   "prompt": "run ls ~ and tell me the count"
+  }
+ },
+ {
+  "event": "sessionStart",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734173442,
+   "cwd": "/tmp/nexus-fixture",
+   "source": "new",
+   "initialPrompt": "run ls ~ and tell me the count"
+  }
+ },
+ {
+  "event": "permissionRequest",
+  "payload": {
+   "hookName": "permissionRequest",
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734176439,
+   "cwd": "/tmp/nexus-fixture",
+   "toolName": "bash"
+  }
+ },
+ {
+  "event": "notification",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734176484,
+   "cwd": "/tmp/nexus-fixture",
+   "message": "Path permission needed: /Users/t828819",
+   "title": "Permission needed",
+   "hook_event_name": "Notification",
+   "notification_type": "permission_prompt"
+  }
+ },
+ {
+  "event": "agentStop",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734197346,
+   "cwd": "/tmp/nexus-fixture",
+   "stopReason": "end_turn",
+   "stop_hook_active": false
+  }
+ },
+ {
+  "event": "userPromptSubmitted",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734200269,
+   "cwd": "/tmp/nexus-fixture",
+   "prompt": "ask me which colour I prefer, then reply"
+  }
+ },
+ {
+  "event": "notification",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734201981,
+   "cwd": "/tmp/nexus-fixture",
+   "message": "Information requested",
+   "title": "Information requested",
+   "hook_event_name": "Notification",
+   "notification_type": "elicitation_dialog"
+  }
+ },
+ {
+  "event": "agentStop",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734224278,
+   "cwd": "/tmp/nexus-fixture",
+   "stopReason": "end_turn",
+   "stop_hook_active": false
+  }
+ },
+ {
+  "event": "sessionEnd",
+  "payload": {
+   "sessionId": "7c23afc3-dea1-4dc5-81e7-00034ba7d0b8",
+   "timestamp": 1795734364092,
+   "cwd": "/tmp/nexus-fixture",
+   "reason": "user_exit"
+  }
+ }
+]

@@ -1,0 +1,135 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "VERIFICATION GATE: If the final message claims code work is done, fixed, passing, or ready (in ~/Projects/*), check that this turn shows the project's check command with its exit code and output tail, per ~/.snowflake/cortex/guides/workflow/verification-before-completion.md. If it doesn't, do not stop: run the check, or state plainly 'not verified' and why. If the message makes no completion claim about code, ignore this check."
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|sql_execute",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/guard.py\" sql --harness cortex",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/guard.py\" repeat --harness cortex",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/guard.py\" stuck --harness cortex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse.Shell": [
+      {
+        "type": "prompt",
+        "prompt": "GATE CHECK: If the shell command about to execute contains 'git commit', you MUST first run `git diff --staged` and verify that the staged content is non-empty and matches what you expect. Do NOT trust prior file reads \u2014 verify what git will actually commit. If the command is not a git commit, ignore this check."
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "If the file just written is under `/Users/t828819/.ai/Knowledge/` (also reachable as `~/.snowflake/cortex/knowledge/` or `~/.copilot/knowledge/`, both symlinks) and ends in `.md`, check its frontmatter. If `sync: published` is present, you MUST flip it to `sync: modified` and set `lastLocalEdit` to the current ISO timestamp. This is mandatory \u2014 published files that are edited locally must be marked modified for the sync system to detect changes. If the file is not a knowledge file, or sync is already 'draft' or 'modified', ignore this."
+          },
+          {
+            "type": "prompt",
+            "prompt": "TYPECHECK GATE: If the file just written/edited ends in `.ts`, `.tsx`, `.js`, or `.jsx` and lives inside a project directory (~/Projects/*), run `npx tsc --noEmit` from the project root to verify no type errors were introduced. If errors are found, fix them immediately before proceeding. If the file is not a TypeScript/JavaScript file or is outside a project directory, ignore this check."
+          },
+          {
+            "type": "prompt",
+            "prompt": "LINT GATE: If the file just written/edited ends in `.ts`, `.tsx`, `.js`, or `.jsx` and lives inside a project directory (~/Projects/*), run `npx biome check <filepath>` to verify no lint errors were introduced. If errors are found, fix them immediately before proceeding. If the file is not a TypeScript/JavaScript file or is outside a project directory, ignore this check."
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "TYPECHECK GATE: If the file just edited ends in `.ts`, `.tsx`, `.js`, or `.jsx` and lives inside a project directory (~/Projects/*), run `npx tsc --noEmit` from the project root to verify no type errors were introduced. If errors are found, fix them immediately before proceeding. If the file is not a TypeScript/JavaScript file or is outside a project directory, ignore this check."
+          },
+          {
+            "type": "prompt",
+            "prompt": "LINT GATE: If the file just edited ends in `.ts`, `.tsx`, `.js`, or `.jsx` and lives inside a project directory (~/Projects/*), run `npx biome check <filepath>` to verify no lint errors were introduced. If errors are found, fix them immediately before proceeding. If the file is not a TypeScript/JavaScript file or is outside a project directory, ignore this check."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "If the shell command that just executed was a `git push`, you MUST now perform the post-push retrospective BEFORE any other work. Do not skip or defer. Respond with:\n1. What went well \u2014 did we follow guides? Was the approach clean?\n2. What could be better \u2014 friction points, improvisation where a guide should exist?\n3. Guide updates needed? \u2014 propose any steering/guide/knowledge changes\n4. Knowledge discoveries \u2014 anything non-obvious about the codebase worth capturing?\nKeep it to 2-4 bullets max. If the command was not git push, ignore this."
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/guard.py\" subagent --harness cortex"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/guard.py\" subagent --harness cortex"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/handover.py\" start --harness cortex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/t828819/.ai/harness/hooks/handover.py\" end --harness cortex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

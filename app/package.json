@@ -1,0 +1,30 @@
+{
+  "name": "nexus",
+  "productName": "Nexus",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Nexus agent status board",
+  "author": "Archangel",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "npm run build && electron .",
+    "app": "npm run build && electron-builder --mac --dir && open \"dist/mac-arm64/Nexus.app\"",
+    "lint": "biome check .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^24.19.4",
+    "@vitest/coverage-v8": "^5.1.2",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "electron@45.5.0": true
+  }
+}

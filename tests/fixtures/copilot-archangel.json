@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "matcher": "*",
+        "bash": "python3 \"$HOME/.ai/harness/hooks/guard.py\" repeat --harness copilot",
+        "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "*",
+        "bash": "python3 \"$HOME/.ai/harness/hooks/guard.py\" stuck --harness copilot",
+        "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "Bash",
+        "bash": "python3 \"$HOME/.ai/harness/hooks/guard.py\" sql --harness copilot",
+        "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "Bash|Edit|Write",
+        "bash": "bash \"$HOME/.copilot/scripts/signal-tripwire.sh\"",
+        "timeoutSec": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "matcher": "Edit|Write",
+        "bash": "bash \"$HOME/.copilot/scripts/knowledge-frontmatter-sync.sh\"",
+        "timeoutSec": 5
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "bash": "python3 \"$HOME/.ai/harness/hooks/handover.py\" start --harness copilot",
+        "timeoutSec": 10
+      }
+    ],
+    "SessionEnd": [
+      {
+        "type": "command",
+        "bash": "python3 \"$HOME/.ai/harness/hooks/handover.py\" end --harness copilot",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}
