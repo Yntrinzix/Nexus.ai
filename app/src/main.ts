@@ -1,119 +1,320 @@
-import { execFile } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, Tray } from 'electron';
+import { pathToFileURL } from 'node:url';
+import {
+  app,
+  BrowserWindow,
+  type IpcMainInvokeEvent,
+  ipcMain,
+  Menu,
+  type MenuItemConstructorOptions,
+  Notification,
+  nativeImage,
+  powerMonitor,
+  screen,
+  session,
+  shell,
+  Tray,
+} from 'electron';
+import { type DismissKey, derive, effectiveState } from './core/board';
+import { loadConfig } from './core/config';
+import type { SessionRecord } from './core/record';
+import { NotifyScheduler } from './core/scheduler';
+import {
+  defaultSettings,
+  pruneDismissed,
+  readSettings,
+  type Settings,
+  visibleBounds,
+  writeSettings,
+} from './settings';
+import {
+  AUTOMATION_SETTINGS_URL,
+  type BoardPush,
+  badgeText,
+  CH,
+  createIpcHandlers,
+  isTrustedSender,
+  notificationContent,
+  type SettingKey,
+  type SettingsView,
+  trayTitle,
+} from './shared/ipc';
+import { createAdapter } from './terminal/adapter';
+import { createWatcher, type WatcherUpdate } from './watcher';
 
-// T0 spike only: proves notification, badge and focus-by-tty from the ad-hoc-signed .app.
-const LOG_FILE = '/Users/t828819/Projects/nexus/app/docs/spike-T0.log';
-const TTY_PATTERN = /^\/dev\/ttys\d{1,4}$/;
-const PERMISSION_UNKNOWN_TIMEOUT_MS = 120_000;
+const DUE_TICK_MS = 500;
+const AGE_TICK_MS = 30_000;
+const BOUNDS_DEBOUNCE_MS = 500;
+const DEFAULT_SIZE = { width: 420, height: 560 };
+const INDEX_FILE = path.join(__dirname, 'index.html');
+const INDEX_URL = pathToFileURL(INDEX_FILE).href;
 
-const FOCUS_SCRIPT = `on run argv
-  set wanted to item 1 of argv
-  tell application "Terminal"
-    repeat with w in windows
-      repeat with t in tabs of w
-        if tty of t is wanted then
-          if miniaturized of w then set miniaturized of w to false
-          set selected of t to true
-          set index of w to 1
-          activate
-          return "ok"
-        end if
-      end repeat
-    end repeat
-  end tell
-  return "not-found"
-end run`;
-
-const log = (event: string, detail: Record<string, unknown> = {}): void => {
+const log = (event: string, detail: Record<string, unknown> = {}) => {
   const line = `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}\n`;
-  try {
-    mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-    appendFileSync(LOG_FILE, line);
-  } catch {
-    // A spike log failure must not crash the app; stderr still has it.
-  }
   process.stderr.write(line);
+  const dir = app.getPath('logs');
+  void mkdir(dir, { recursive: true })
+    .then(() => appendFile(path.join(dir, 'main.log'), line))
+    .catch(() => {});
 };
+
+const config = loadConfig(process.env);
+const adapter = createAdapter(config.terminal);
+const scheduler = new NotifyScheduler();
+const notifications = new Map<string, Notification>();
+const notifying = new Set<string>();
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let trayMenu: Menu | null = null;
 let isQuitting = false;
-let focusInFlight = false;
-const liveNotifications = new Set<Notification>();
+let settings: Settings = defaultSettings();
+let firstRun = false;
+let records = new Map<string, SessionRecord>();
+let goneIds: ReadonlySet<string> = new Set();
+let seeded = false;
+let resumeScan = false;
+let timers: NodeJS.Timeout[] = [];
+let flushBounds = () => {};
+let stopWatcher = () => {};
 
-const spikeTty = (): string | null => {
-  const tty = process.env.NEXUS_SPIKE_TTY ?? '';
-  return TTY_PATTERN.test(tty) ? tty : null;
+const settingsView = (): SettingsView => ({
+  keepOnTop: settings.keepOnTop,
+  notifyDetails: settings.notifyDetails,
+  firstRun,
+});
+
+const saveSettings = () => {
+  try {
+    writeSettings(settingsFile(), settings);
+  } catch (error) {
+    log('settings.write-failed', { error: String(error) });
+  }
 };
 
-const focusTty = (): void => {
-  const tty = spikeTty();
-  if (!tty) {
-    log('focus.invalid-tty', { NEXUS_SPIKE_TTY: process.env.NEXUS_SPIKE_TTY ?? null });
-    return;
-  }
-  if (focusInFlight) {
-    log('focus.busy', { tty });
-    return;
-  }
-  focusInFlight = true;
-  log('osascript.start', { tty });
-  execFile(
-    'osascript',
-    ['-e', FOCUS_SCRIPT, tty],
-    { timeout: PERMISSION_UNKNOWN_TIMEOUT_MS },
-    (err, stdout, stderr) => {
-      focusInFlight = false;
-      log('osascript.result', {
-        tty,
-        exitCode: err ? (err.code ?? null) : 0,
-        signal: err?.signal ?? null,
-        killed: err?.killed ?? false,
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
-        denied: /\(-1743\)/.test(stderr),
-      });
-    },
+const snapshot = () =>
+  derive([...records.values()], Date.now(), {
+    staleMs: config.staleMs,
+    dismissed: settings.dismissed,
+    goneIds,
+  });
+
+const showWindow = () => {
+  win?.show();
+  win?.focus();
+};
+
+const toggleSetting = (key: SettingKey, value: boolean) => {
+  settings = { ...settings, [key]: value };
+  if (key === 'keepOnTop') win?.setAlwaysOnTop(value, 'floating');
+  saveSettings();
+  buildMenus();
+  render();
+};
+
+const buildMenus = () => {
+  const keepOnTop: MenuItemConstructorOptions = {
+    label: 'Keep on Top',
+    type: 'checkbox',
+    checked: settings.keepOnTop,
+    click: (item) => toggleSetting('keepOnTop', item.checked),
+  };
+  const notifyDetails: MenuItemConstructorOptions = {
+    label: 'Show Details in Notifications',
+    type: 'checkbox',
+    checked: settings.notifyDetails,
+    click: (item) => toggleSetting('notifyDetails', item.checked),
+  };
+  const devTools: MenuItemConstructorOptions[] = app.isPackaged
+    ? []
+    : [{ label: 'View', submenu: [{ role: 'toggleDevTools' }, { role: 'reload' }] }];
+
+  // The tray can sit behind the notch (T0), so the app menu must reach everything on its own.
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { label: 'Show Nexus', accelerator: 'Cmd+0', click: showWindow },
+          keepOnTop,
+          notifyDetails,
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'quit' },
+        ],
+      },
+      { role: 'fileMenu' },
+      { role: 'editMenu' },
+      ...devTools,
+      { role: 'windowMenu' },
+    ]),
   );
+  trayMenu = Menu.buildFromTemplate([
+    { label: 'Show Nexus', click: showWindow },
+    keepOnTop,
+    { type: 'separator' },
+    { label: 'Quit', click: () => app.quit() },
+  ]);
 };
 
-const showNotification = (): void => {
-  if (!Notification.isSupported()) {
-    log('notification.unsupported');
-    return;
+const render = () => {
+  const { rows, needsYouCount } = snapshot();
+  tray?.setTitle(trayTitle(needsYouCount), { fontType: 'monospacedDigit' });
+  app.dock?.setBadge(badgeText(needsYouCount));
+  const push: BoardPush = {
+    rows,
+    needsYouCount,
+    permission: adapter.permission,
+    settings: settingsView(),
+  };
+  win?.webContents.send(CH.sessions, push);
+};
+
+const closeNotification = (id: string) => {
+  notifications.get(id)?.close();
+  notifications.delete(id);
+};
+
+const isFrontmost = async (record: SessionRecord) => {
+  if (adapter.permission !== 'granted' || !record.tty) return false;
+  return (await adapter.selectedTty()) === record.tty;
+};
+
+const onNotificationClick = async (id: string) => {
+  const record = records.get(id);
+  if (!record || goneIds.has(id) || !record.tty) return showWindow();
+  const result = await adapter.focus(record.tty);
+  if (result !== 'ok') {
+    log('notification.focus', { result });
+    showWindow();
   }
-  const n = new Notification({ title: 'Nexus spike', body: 'Needs you', silent: false });
-  n.on('show', () => log('notification.show'));
-  n.on('failed', (_e, error) => log('notification.failed', { error }));
-  n.on('click', () => {
-    log('notification.click');
-    win?.show();
-    focusTty();
-  });
-  n.on('close', () => {
-    log('notification.close');
-    liveNotifications.delete(n);
-  });
-  liveNotifications.add(n);
-  n.show();
+  render();
 };
 
-const setCount = (n: number): void => {
-  tray?.setTitle(n ? `🔴${n}` : '◯', { fontType: 'monospacedDigit' });
-  app.dock?.setBadge(n ? String(n) : '');
-  log('badge.set', {
-    requested: String(n),
-    dockBadge: app.dock?.getBadge() ?? null,
-    trayTitle: tray?.getTitle() ?? null,
+// `scheduler.due` is one-shot per entry into needs-you; the in-flight set also stops a quick
+// re-entry from stacking a second delivery while the frontmost check is still awaiting.
+const notify = async (id: string) => {
+  if (notifying.has(id)) return;
+  notifying.add(id);
+  try {
+    await deliver(id);
+  } finally {
+    notifying.delete(id);
+  }
+};
+
+const deliver = async (id: string) => {
+  const record = records.get(id);
+  if (!record || !Notification.isSupported() || (await isFrontmost(record))) return;
+  // Re-check: the session may have left needs-you during the frontmost check.
+  if (records.get(id)?.state !== 'needs-you' || goneIds.has(id)) return;
+  closeNotification(id);
+  const notification = new Notification(notificationContent(record, settings.notifyDetails));
+  notification.on('click', () => void onNotificationClick(id));
+  notification.on('close', () => {
+    if (notifications.get(id) === notification) notifications.delete(id);
+  });
+  notification.on('failed', (_event, error) => log('notification.failed', { error }));
+  notifications.set(id, notification);
+  notification.show();
+};
+
+const observe = (initial: boolean) => {
+  const now = Date.now();
+  scheduler.observe(
+    [...records.values()].map((record) => ({
+      id: record.sessionId,
+      state: effectiveState(record, now, config.staleMs),
+      needsYouSince: record.needsYouSince,
+      gone: goneIds.has(record.sessionId),
+    })),
+    now,
+    { initial },
+  );
+  for (const id of scheduler.closeIds()) closeNotification(id);
+};
+
+const onUpdate = (update: WatcherUpdate) => {
+  records = new Map(update.records.map((record) => [record.sessionId, record]));
+  goneIds = update.goneIds;
+  for (const id of notifications.keys()) if (!records.has(id)) closeNotification(id);
+
+  const dismissed = pruneDismissed(settings.dismissed, new Set(records.keys()));
+  if (Object.keys(dismissed).length !== Object.keys(settings.dismissed).length) {
+    settings = { ...settings, dismissed };
+    saveSettings();
+  }
+
+  observe(!seeded || resumeScan);
+  seeded = true;
+  resumeScan = false;
+  render();
+};
+
+const dismiss = (id: string, key: DismissKey) => {
+  settings = { ...settings, dismissed: { ...settings.dismissed, [id]: key } };
+  saveSettings();
+  render();
+};
+
+const handlers = createIpcHandlers({
+  record: (id) => records.get(id),
+  focus: async (tty) => {
+    const result = await adapter.focus(tty);
+    if (result === 'denied') log('focus.denied');
+    render();
+    return result;
+  },
+  dismiss,
+  settings: settingsView,
+  setSetting: toggleSetting,
+});
+
+const trusted = (event: IpcMainInvokeEvent) => {
+  const ok = isTrustedSender(event, win, INDEX_URL);
+  if (!ok) log('ipc.rejected', { url: event.senderFrame?.url ?? null });
+  return ok;
+};
+
+const registerIpc = () => {
+  ipcMain.handle(CH.focus, (event, id: unknown) =>
+    trusted(event) ? handlers.focusSession(id) : 'invalid',
+  );
+  ipcMain.handle(CH.dismiss, (event, id: unknown) =>
+    trusted(event) ? handlers.dismissSession(id) : false,
+  );
+  ipcMain.handle(CH.getSettings, (event) => (trusted(event) ? handlers.getSettings() : null));
+  ipcMain.handle(CH.setSetting, (event, key: unknown, value: unknown) =>
+    trusted(event) ? handlers.setSetting(key, value) : false,
+  );
+  ipcMain.handle(CH.openAutomation, async (event) => {
+    if (trusted(event)) await shell.openExternal(AUTOMATION_SETTINGS_URL);
   });
 };
 
-const createWindow = (): BrowserWindow => {
-  const w = new BrowserWindow({
-    width: 420,
-    height: 320,
+const hardenContents = () => {
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-navigate', (event) => event.preventDefault());
+    contents.on('will-redirect', (event) => event.preventDefault());
+    contents.on('will-attach-webview', (event) => event.preventDefault());
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  });
+};
+
+const createWindow = () => {
+  const workAreas = screen.getAllDisplays().map((display) => display.workArea);
+  const bounds = visibleBounds(settings.bounds, workAreas) ?? DEFAULT_SIZE;
+  const window = new BrowserWindow({
+    ...bounds,
+    minWidth: 320,
+    minHeight: 240,
+    show: false,
+    title: 'Nexus',
+    alwaysOnTop: settings.keepOnTop,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -121,65 +322,112 @@ const createWindow = (): BrowserWindow => {
       nodeIntegration: false,
     },
   });
-  w.on('close', (e) => {
+  if (settings.keepOnTop) window.setAlwaysOnTop(true, 'floating');
+
+  let boundsTimer: NodeJS.Timeout | undefined;
+  const writeBounds = () => {
+    boundsTimer = undefined;
+    settings = { ...settings, bounds: window.getBounds() };
+    saveSettings();
+  };
+  const saveBounds = () => {
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(writeBounds, BOUNDS_DEBOUNCE_MS);
+  };
+  flushBounds = () => {
+    if (boundsTimer === undefined) return;
+    clearTimeout(boundsTimer);
+    writeBounds();
+  };
+  window.on('moved', saveBounds);
+  window.on('resized', saveBounds);
+  window.on('close', (event) => {
     if (isQuitting) return;
-    e.preventDefault();
-    w.hide();
+    event.preventDefault();
+    window.hide();
   });
-  w.loadFile(path.join(__dirname, 'index.html'));
-  return w;
+  window.once('ready-to-show', () => window.show());
+  window.webContents.on('did-finish-load', render);
+  void window.loadFile(INDEX_FILE);
+  return window;
 };
 
-const createTray = (): Tray => {
-  const t = new Tray(nativeImage.createEmpty());
-  t.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Show', click: () => win?.show() },
-      { label: `Focus tty ${spikeTty() ?? '(NEXUS_SPIKE_TTY unset/invalid)'}…`, click: focusTty },
-      { label: 'Send test notification', click: showNotification },
-      { label: 'Open DevTools', click: () => win?.webContents.openDevTools({ mode: 'detach' }) },
-      { type: 'separator' },
-      { label: 'Quit', accelerator: 'Cmd+Q', click: () => app.quit() },
-    ]),
+const createTray = () => {
+  const created = new Tray(nativeImage.createEmpty());
+  created.setToolTip('Nexus');
+  // Left click shows the window (AC14); the menu is on right click.
+  created.on('click', showWindow);
+  created.on('right-click', () => {
+    if (trayMenu) created.popUpContextMenu(trayMenu);
+  });
+  return created;
+};
+
+const start = () => {
+  for (const warning of config.warnings) log('config.warning', { warning });
+
+  const loaded = readSettings(settingsFile());
+  settings = loaded.settings;
+  firstRun = loaded.firstRun;
+  if (firstRun) saveSettings();
+
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
   );
-  return t;
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  registerIpc();
+  buildMenus();
+  win = createWindow();
+  tray = createTray();
+  render();
+
+  const watcher = createWatcher({ dir: config.sessionsDir, reap: config.reap, onUpdate });
+  watcher.start();
+  stopWatcher = watcher.stop;
+
+  timers = [
+    setInterval(() => {
+      for (const id of scheduler.due(Date.now())) void notify(id);
+    }, DUE_TICK_MS),
+    setInterval(render, AGE_TICK_MS),
+  ];
+
+  // After wake, the first scan only seeds the scheduler (AC20).
+  powerMonitor.on('resume', () => {
+    resumeScan = true;
+    void watcher
+      .poll()
+      .then(() => {
+        if (resumeScan) observe(true);
+      })
+      .catch((error: unknown) => log('resume.poll-failed', { error: String(error) }))
+      .finally(() => {
+        resumeScan = false;
+      });
+  });
+};
+
+const shutdown = () => {
+  flushBounds();
+  stopWatcher();
+  for (const timer of timers) clearInterval(timer);
+  timers = [];
+  for (const id of [...notifications.keys()]) closeNotification(id);
 };
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('web-contents-created', (_e, wc) => {
-    wc.on('will-navigate', (e) => e.preventDefault());
-    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-  });
-  app.on('second-instance', () => win?.show());
+  hardenContents();
+  app.on('second-instance', showWindow);
+  app.on('activate', showWindow);
   app.on('before-quit', () => {
     isQuitting = true;
+    shutdown();
   });
   app.on('window-all-closed', () => {
-    // Stay alive in the menu bar.
+    // Stay alive: tray, badge and notifications keep working with the window hidden (AC15).
   });
-  app.on('activate', () => win?.show());
-
-  ipcMain.handle('spike:focus-target', (e) => {
-    if (!win || e.sender !== win.webContents) {
-      log('ipc.rejected', { channel: 'spike:focus-target', url: e.senderFrame?.url ?? null });
-      return;
-    }
-    log('ipc.focus-target');
-    focusTty();
-  });
-
-  app.whenReady().then(() => {
-    log('app.ready', {
-      isPackaged: app.isPackaged,
-      version: app.getVersion(),
-      tty: spikeTty(),
-      execPath: process.execPath,
-    });
-    win = createWindow();
-    tray = createTray();
-    setCount(1);
-    showNotification();
-  });
+  void app.whenReady().then(start);
 }

@@ -110,16 +110,44 @@ def agent_pid():
     return pid
 
 
-def tty_name(pid):
-    """The tab's real terminal device. Cortex hooks only see /dev/tty, so ask ps about the agent process first."""
+def dev(t):
+    """ps tty column as a device path, or "" when the process has none."""
+    if not t or t in ("??", "-"):
+        return ""
+    return t if t.startswith("/dev/") else "/dev/" + t
+
+
+def ttys(pid):
+    """(outer, inner): the tab's terminal device and the agent's own. Wrappers like kiro-cli-term run the shell on
+    a nested pty Terminal.app doesn't know, so the tab is the highest ancestor with a tty. One ps call for all."""
     try:
-        t = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
-        if t and t not in ("??", "-"):
-            return t if t.startswith("/dev/") else "/dev/" + t
-    except (OSError, subprocess.TimeoutExpired):
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,tty="], capture_output=True, text=True, timeout=3).stdout
+        procs = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                procs[int(parts[0])] = (int(parts[1]), dev(parts[2]) if len(parts) > 2 else "")
+        inner = procs[pid][1] if pid in procs else ""
+        outer, cur = inner, pid
+        for _ in range(12):  # bounded: a cycle or deep tree can't hang the hook
+            if cur <= 1 or cur not in procs:
+                break
+            ppid, t = procs[cur]
+            if t:
+                outer = t
+            cur = ppid
+        if outer:
+            return outer, inner
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     t = os.environ.get("TTY", "")
-    return t if t.startswith("/dev/tty") and t != "/dev/tty" else ""
+    t = t if t.startswith("/dev/tty") and t != "/dev/tty" else ""  # Cortex hooks only see /dev/tty
+    return t, t
+
+
+def tty_name(pid):
+    """The tab's real terminal device."""
+    return ttys(pid)[0]
 
 
 def apply(rec, kind, p, now):
@@ -298,6 +326,7 @@ def main(argv):
             cwd = field(p, "cwd") or os.getcwd()
             repo, branch, ticket = where(cwd)
             pid = agent_pid()
+            tty, inner = ttys(pid)
             rec = {
                 "agent": agent,
                 "sessionId": sid,
@@ -306,11 +335,13 @@ def main(argv):
                 "branch": branch,
                 "ticket": ticket,
                 "title": ticket,
-                "tty": tty_name(pid),
+                "tty": tty,
                 "termSessionId": os.environ.get("TERM_SESSION_ID", ""),
                 "pid": pid,
                 "started": now,
             }
+            if inner and inner != tty:  # informational: the nested pty the agent actually runs on
+                rec["innerTty"] = inner
         new = apply(rec, kind, p, now)
         if new is None:
             forget(path)

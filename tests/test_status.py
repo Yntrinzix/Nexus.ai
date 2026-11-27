@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "hooks" / "status.py"
@@ -360,6 +362,104 @@ class Pure(unittest.TestCase):
         fatal = dict(err, recoverable=False)
         rec = status.apply({"state": "thinking"}, "error", fatal, 1)
         self.assertEqual((rec["state"], rec["waitingFor"]), ("error", "rate limited"))
+
+
+def ps_table(rows):
+    """Canned `ps -A -o pid=,ppid=,tty=` stdout from (pid, ppid, tty) rows."""
+    return "".join("%5d %5d %s\n" % r for r in rows)
+
+
+class TtyDetection(unittest.TestCase):
+    """ttys(pid) must find the Terminal tab's device, not a wrapper's nested pty. ps is always canned."""
+
+    def ps(self, out=None, exc=None):
+        def fake(cmd, **kw):
+            assert cmd[:2] == ["ps", "-A"], cmd  # only the single ps call is faked
+            if exc:
+                raise exc
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        return mock.patch.object(status.subprocess, "run", side_effect=fake)
+
+    def env_tty(self, value):
+        env = {k: v for k, v in os.environ.items() if k != "TTY"}
+        if value is not None:
+            env["TTY"] = value
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    NESTED = [
+        (1, 0, "??"),
+        (500, 1, "ttys026"),       # login
+        (600, 500, "ttys026"),     # kiro-cli-term wrapper on the tab's pty
+        (700, 600, "ttys027"),     # zsh on the nested pty
+        (70076, 700, "ttys027"),   # agent
+    ]
+
+    # Risk: hook records the nested pty, so Nexus can't focus/title the tab (the original bug).
+    # Revert-proof: the old agent-pid-only lookup returned the agent's own tty, /dev/ttys027, for this tree.
+    def test_TTY_nested_pty_returns_outer_tab_and_inner(self):
+        with self.ps(ps_table(self.NESTED)):
+            self.assertEqual(status.ttys(70076), ("/dev/ttys026", "/dev/ttys027"))
+            self.assertEqual(status.tty_name(70076), "/dev/ttys026")
+
+    # Risk: a plain tab gets a spurious innerTty or a different tty than it really has.
+    def test_TTY_plain_tab_outer_equals_inner(self):
+        rows = [(1, 0, "??"), (500, 1, "ttys021"), (700, 500, "ttys021"), (800, 700, "ttys021")]
+        with self.ps(ps_table(rows)):
+            self.assertEqual(status.ttys(800), ("/dev/ttys021", "/dev/ttys021"))
+
+    # Risk: tmux/screen server ('??') above the pane wipes the tty to '' or picks a detached ancestor.
+    def test_TTY_detached_ancestors_are_skipped(self):
+        rows = [(1, 0, "??"), (300, 1, "??"), (310, 300, "-"), (400, 310, "ttys030"), (410, 400, "ttys030")]
+        with self.ps(ps_table(rows)):
+            self.assertEqual(status.ttys(410), ("/dev/ttys030", "/dev/ttys030"))
+
+    # Risk: a ppid cycle or very deep tree hangs the hook and stalls the agent.
+    def test_TTY_walk_is_bounded_on_cycle_and_deep_chain(self):
+        cycle = [(10, 11, "ttys005"), (11, 10, "ttys005")]
+        with self.ps(ps_table(cycle)):
+            self.assertEqual(status.ttys(10), ("/dev/ttys005", "/dev/ttys005"))
+        # 40-deep chain: outermost tty is far beyond 12 hops, so the walk must stop before reaching it
+        deep = [(1, 0, "??"), (100, 1, "ttys001")] + [(100 + i, 100 + i - 1, "ttys009") for i in range(1, 40)]
+        with self.ps(ps_table(deep)):
+            outer, inner = status.ttys(139)
+        self.assertEqual((outer, inner), ("/dev/ttys009", "/dev/ttys009"))
+
+    # Risk: ps failing raises out of the hook or records junk instead of using $TTY.
+    def test_TTY_ps_failure_falls_back_to_env(self):
+        for kw in ({"exc": OSError("no ps")}, {"exc": subprocess.TimeoutExpired("ps", 3)}, {"out": "garbage line\nx y z\n"}):
+            with self.subTest(**{k: repr(v) for k, v in kw.items()}), self.ps(**kw):
+                with self.env_tty("/dev/ttys044"):
+                    self.assertEqual(status.ttys(70076), ("/dev/ttys044", "/dev/ttys044"))
+                with self.env_tty("/dev/tty"):  # Cortex hooks only see the generic device
+                    self.assertEqual(status.ttys(70076), ("", ""))
+                with self.env_tty(None):
+                    self.assertEqual(status.ttys(70076), ("", ""))
+
+    # Risk: pid missing from ps output (exited) yields '' instead of the env fallback.
+    def test_TTY_unknown_pid_falls_back_to_env(self):
+        with self.ps(ps_table(self.NESTED)), self.env_tty("/dev/ttys050"):
+            self.assertEqual(status.ttys(99999), ("/dev/ttys050", "/dev/ttys050"))
+
+    def run_main(self, rows):
+        with tempfile.TemporaryDirectory() as d, self.ps(ps_table(rows)), \
+                mock.patch.object(status, "HOME", Path(d)), mock.patch.object(status, "SESSIONS", Path(d) / "sessions"), \
+                mock.patch.object(status, "agent_pid", return_value=rows[-1][0]), \
+                mock.patch.object(status, "where", return_value=("nexus", "", "")), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"sessionId": "tty-1", "cwd": d}))), \
+                mock.patch.dict(os.environ, {"NEXUS_TAB_TITLE": "0"}):
+            status.main(["sessionStart", "--agent", "cortex"])
+            return json.loads((Path(d) / "sessions" / "tty-1.json").read_text())
+
+    # Risk: the session file Nexus reads still carries the nested pty as tty.
+    def test_TTY_main_writes_outer_tty_and_inner_when_nested(self):
+        rec = self.run_main(self.NESTED)
+        self.assertEqual((rec["tty"], rec.get("innerTty")), ("/dev/ttys026", "/dev/ttys027"))
+
+    # Risk: plain tabs grow a redundant innerTty field consumers may misread.
+    def test_TTY_main_plain_tab_has_no_inner_tty(self):
+        rec = self.run_main([(1, 0, "??"), (500, 1, "ttys021"), (800, 500, "ttys021")])
+        self.assertEqual(rec["tty"], "/dev/ttys021")
+        self.assertNotIn("innerTty", rec)
 
 
 if __name__ == "__main__":

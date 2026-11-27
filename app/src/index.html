@@ -4,15 +4,21 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
     />
     <title>Nexus</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <h1>Nexus spike</h1>
-    <p id="status">Loading…</p>
-    <button id="focus" type="button">Focus target tab</button>
+    <div id="banner" class="banner" role="status" hidden>
+      <span id="banner-text"></span>
+      <button id="banner-action" type="button" hidden>Open Automation Settings</button>
+    </div>
+    <ul id="rows" class="rows" aria-label="Agent sessions"></ul>
+    <footer class="settings">
+      <label><input id="keep-on-top" type="checkbox" /> Keep on Top</label>
+      <label><input id="notify-details" type="checkbox" /> Show details in notifications</label>
+    </footer>
     <script src="renderer.js"></script>
   </body>
 </html>
