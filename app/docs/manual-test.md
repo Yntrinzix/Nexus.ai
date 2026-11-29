@@ -89,7 +89,7 @@ Quitting Terminal ends every agent in it, so there's no live tab left to focus. 
 
 ## G. Fresh clone (AC36)
 
-22. Quit Nexus first. Then run `git clone ~/Projects/nexus /tmp/nexus-clone && cd /tmp/nexus-clone/app && npm ci && npm run app`.
+22. (Done by Archon on 2026-11-30: fresh clone built and signed.) Quit Nexus first. Then run `git clone ~/Projects/nexus /tmp/nexus-clone && cd /tmp/nexus-clone/app && npm ci && npm run app`.
     Expected: the build finishes and Nexus opens.
     [ ]
 
@@ -104,3 +104,17 @@ Quitting Terminal ends every agent in it, so there's no live tab left to focus. 
 25. Quit Nexus. Run `mv ~/.nexus/sessions.off ~/.nexus/sessions`, then open Nexus again.
     Expected: the row you dismissed is still hidden.
     [ ]
+
+## Results (2026-11-30, run by Archangel on Nexus.app, with real Copilot and Cortex tabs)
+
+| Steps | Result | Notes |
+|---|---|---|
+| 1–4 (A) | ✅ | Badge and notification appear while Copilot waits; badge clears on approve; Cmd+Q quits. |
+| 5–6 (B) | ✅ | Dock click restores the window; Keep on Top works. The menu bar icon is often hidden by the notch. |
+| 7 (B) | ✅ position, ⚠️ size | Position and Keep on Top persist; size not restored on a secondary display. Logged as v1.1. |
+| 8–12 (C) | ✅ | Notification click focuses the right tab for Copilot and Cortex. The first run failed (click lost after the banner auto-dismissed) and was fixed by keeping the Notification reference until Nexus closes it. Root cause unconfirmed: the OS `close` event was not seen in the log. No notification while you're looking at the tab. Notification cleared when the session left needs-you. |
+| 13–14 (D) | ✅ | Hidden (Cmd+H) and minimised Terminal windows come back to the front. |
+| 15–17 (E) | ✅ | Don't Allow shows the banner with [Open Automation Settings]; re-enabling clears it. The banner only appears after a tab switch is attempted. |
+| 18–21 (F) | ✅ | Dev build: `typeof require` and `typeof process` are `'undefined'`. Packaged build has no View menu. |
+| 22 (G) | ✅ | Fresh clone builds and signs (run by Archon). |
+| 23–25 (H) | ✅ | A dismissal survives a missing sessions folder (1 entry kept). |

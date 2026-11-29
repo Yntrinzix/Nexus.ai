@@ -39,6 +39,7 @@ Then delete `Nexus.app`.
 ## Troubleshooting
 
 - **Clicking a row does nothing, or a banner says Terminal access was denied.** Open System Settings > Privacy & Security > Automation and enable Terminal for Nexus. Rebuilding the app can reset this grant; to get the prompt again run `tccutil reset AppleEvents nz.archangel.nexus` and click a row.
+- **No notifications or Dock badge after a rebuild.** Each ad-hoc signed rebuild can reset the notification permission too. `~/Library/Logs/Nexus/main.log` shows `notification.failed … not allowed`. Re-enable it in System Settings > Notifications > Nexus.
 - **No menu bar count.** On MacBooks with a notch the icon can be hidden behind it. Use the Dock icon, or the Nexus menu (Show Nexus, Cmd+0).
 - **Kiro (`kiro-cli-term`) and other wrappers that open their own pty** are handled: the hook records the outer tab's tty, which is the one Terminal knows.
 - **Logs:** `~/Library/Logs/Nexus/main.log`.

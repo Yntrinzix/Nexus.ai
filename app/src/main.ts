@@ -173,9 +173,18 @@ const render = () => {
   win?.webContents.send(CH.sessions, push);
 };
 
-const closeNotification = (id: string) => {
-  notifications.get(id)?.close();
+// Ours to close: macOS also emits 'close' when a banner slides into Notification Centre,
+// so only this path drops the reference. Dropping it early lets the object be GC'd and the
+// later Notification Centre click is lost.
+const closing = new WeakSet<Notification>();
+
+const closeNotification = (id: string, reason: string) => {
+  const notification = notifications.get(id);
+  if (!notification) return;
+  closing.add(notification);
   notifications.delete(id);
+  notification.close();
+  log('notification.closing', { id, reason });
 };
 
 const isFrontmost = async (record: SessionRecord) => {
@@ -185,12 +194,12 @@ const isFrontmost = async (record: SessionRecord) => {
 
 const onNotificationClick = async (id: string) => {
   const record = records.get(id);
-  if (!record || goneIds.has(id) || !record.tty) return showWindow();
+  const gone = goneIds.has(id);
+  log('notification.click', { id, hasRecord: Boolean(record), gone, tty: record?.tty ?? null });
+  if (!record || gone || !record.tty) return showWindow();
   const result = await adapter.focus(record.tty);
-  if (result !== 'ok') {
-    log('notification.focus', { result });
-    showWindow();
-  }
+  log('notification.focus', { id, result });
+  if (result !== 'ok') showWindow();
   render();
 };
 
@@ -211,15 +220,20 @@ const deliver = async (id: string) => {
   if (!record || !Notification.isSupported() || (await isFrontmost(record))) return;
   // Re-check: the session may have left needs-you during the frontmost check.
   if (records.get(id)?.state !== 'needs-you' || goneIds.has(id)) return;
-  closeNotification(id);
+  closeNotification(id, 'replaced');
   const notification = new Notification(notificationContent(record, settings.notifyDetails));
   notification.on('click', () => void onNotificationClick(id));
-  notification.on('close', () => {
-    if (notifications.get(id) === notification) notifications.delete(id);
-  });
+  notification.on('close', () =>
+    log('notification.close', {
+      id,
+      byUs: closing.has(notification),
+      retained: notifications.get(id) === notification,
+    }),
+  );
   notification.on('failed', (_event, error) => log('notification.failed', { error }));
   notifications.set(id, notification);
   notification.show();
+  log('notification.show', { id });
 };
 
 const observe = (initial: boolean) => {
@@ -234,13 +248,14 @@ const observe = (initial: boolean) => {
     now,
     { initial },
   );
-  for (const id of scheduler.closeIds()) closeNotification(id);
+  for (const id of scheduler.closeIds()) closeNotification(id, 'left-needs-you');
 };
 
 const onUpdate = (update: WatcherUpdate) => {
   records = new Map(update.records.map((record) => [record.sessionId, record]));
   goneIds = update.goneIds;
-  for (const id of notifications.keys()) if (!records.has(id)) closeNotification(id);
+  for (const id of notifications.keys())
+    if (!records.has(id)) closeNotification(id, 'session-removed');
 
   // An empty update usually means the sessions dir is missing or unmounted: keep dismissals.
   const dismissed =
@@ -417,7 +432,7 @@ const shutdown = () => {
   stopWatcher();
   for (const timer of timers) clearInterval(timer);
   timers = [];
-  for (const id of [...notifications.keys()]) closeNotification(id);
+  for (const id of [...notifications.keys()]) closeNotification(id, 'shutdown');
 };
 
 if (!app.requestSingleInstanceLock()) {
@@ -425,7 +440,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   hardenContents();
   app.on('second-instance', showWindow);
-  app.on('activate', showWindow);
+  app.on('activate', (_event, hasVisibleWindows) => {
+    log('app.activate', { hasVisibleWindows });
+    showWindow();
+  });
   app.on('before-quit', () => {
     isQuitting = true;
     shutdown();
