@@ -11,7 +11,7 @@ describe('loadConfig', () => {
     expect(c.sessionsDir).toBe('/Users/me/.nexus/sessions');
     expect(c.terminal).toBe('terminal-app');
     expect(c.staleMs).toBe(30 * MIN);
-    expect(c.reap).toBe(false);
+    expect(c.reap).toBe(true); // on by default since probe P1 passed
     expect(c.warnings).toEqual([]);
   });
 
@@ -47,7 +47,24 @@ describe('loadConfig', () => {
   });
 
   // Risk: a loose truthy check enables destructive reaping the user never opted into.
-  it.each(['yes', 'true', '0', '', ' 1', '01', 'TRUE'])('AC35: NEXUS_REAP=%j → off', (v) => {
-    expect(loadConfig({ HOME: '/h', NEXUS_REAP: v }).reap).toBe(false);
+  // Risk: reaping silently disabled (dead rows pile up) or impossible to turn off (AC35 + P1)
+  it('AC35/P1: NEXUS_REAP="0" → off', () => {
+    expect(loadConfig({ HOME: '/h', NEXUS_REAP: '0' }).reap).toBe(false);
   });
+
+  // Risk: user sets NEXUS_REAP=off/false/No and destructive reaping still runs (QA-T7-003)
+  it.each(['0', 'false', 'off', 'no', 'OFF', 'False', 'No', ' 0 ', ' off\t'])(
+    'AC35/QA-T7-003: NEXUS_REAP=%j → off (case-insensitive, trimmed)',
+    (v) => {
+      expect(loadConfig({ HOME: '/h', NEXUS_REAP: v }).reap).toBe(false);
+    },
+  );
+
+  // Risk: an over-broad off-list disables reaping for unset/truthy values (QA-T7-003)
+  it.each([undefined, '', '1', 'yes', 'true', ' 1', '01', 'TRUE', 'nope', '00'])(
+    'AC35/QA-T7-003: NEXUS_REAP=%j → on (only 0/false/off/no disable)',
+    (v) => {
+      expect(loadConfig({ HOME: '/h', NEXUS_REAP: v }).reap).toBe(true);
+    },
+  );
 });

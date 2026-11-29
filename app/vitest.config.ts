@@ -4,6 +4,10 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
-    coverage: { provider: 'v8', include: ['src/**/*.ts'] },
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      thresholds: { 'src/core/**/*.ts': { lines: 90 } },
+    },
   },
 });

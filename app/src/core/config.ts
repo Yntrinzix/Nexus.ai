@@ -20,6 +20,7 @@ export interface ConfigEnv {
 
 const DEFAULT_STALE_MIN = 30;
 const MINUTE_MS = 60_000;
+const REAP_OFF_VALUES = new Set(['0', 'false', 'off', 'no']);
 
 const isTerminal = (value: string): value is TerminalKind =>
   TERMINALS.some((terminal) => terminal === value);
@@ -44,7 +45,8 @@ export const loadConfig = (env: ConfigEnv): Config => {
     sessionsDir: `${home}/sessions`,
     terminal: terminalKnown ? rawTerminal : 'terminal-app',
     staleMs: parseStaleMinutes(env.NEXUS_STALE_MIN) * MINUTE_MS,
-    reap: env.NEXUS_REAP === '1',
+    // On by default since probe P1 passed; only an explicit off value turns reaping off.
+    reap: !REAP_OFF_VALUES.has((env.NEXUS_REAP ?? '').trim().toLowerCase()),
     warnings: terminalKnown
       ? []
       : [`Unknown NEXUS_TERMINAL "${rawTerminal}", falling back to terminal-app`],

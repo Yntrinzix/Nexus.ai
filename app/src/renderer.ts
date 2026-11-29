@@ -33,6 +33,7 @@ const byId = <T extends HTMLElement>(id: string, type: new () => T) => {
 
 export const startBoard = (api: NexusApi) => {
   const list = byId('rows', HTMLUListElement);
+  list.tabIndex = -1;
   const banner = byId('banner', HTMLDivElement);
   const bannerText = byId('banner-text', HTMLSpanElement);
   const bannerButton = byId('banner-action', HTMLButtonElement);
@@ -56,10 +57,20 @@ export const startBoard = (api: NexusApi) => {
     render();
   };
 
+  // A click or Enter on ✕ leaves focus on a removed node; keep it in the list instead:
+  // next row, else previous, else the list itself. Focus outside the list is left alone.
   const dismiss = (id: string) => {
+    const focusWasInList = list.contains(document.activeElement);
+    const index = shown.findIndex((row) => row.id === id);
+    const neighbourId = (shown[index + 1] ?? shown[index - 1])?.id;
     dismissedIds.add(id);
     shown = shown.filter((row) => row.id !== id);
     render();
+    if (focusWasInList) {
+      const rows = [...list.querySelectorAll<HTMLElement>('li.row')];
+      const neighbour = rows.find((row) => row.dataset.id === neighbourId);
+      (neighbour ?? list).focus({ preventScroll: true });
+    }
     void api.dismissSession(id);
   };
 

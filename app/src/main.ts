@@ -242,7 +242,9 @@ const onUpdate = (update: WatcherUpdate) => {
   goneIds = update.goneIds;
   for (const id of notifications.keys()) if (!records.has(id)) closeNotification(id);
 
-  const dismissed = expireDismissals(settings.dismissed, records.values());
+  // An empty update usually means the sessions dir is missing or unmounted: keep dismissals.
+  const dismissed =
+    records.size > 0 ? expireDismissals(settings.dismissed, records.values()) : settings.dismissed;
   if (Object.keys(dismissed).length !== Object.keys(settings.dismissed).length) {
     settings = { ...settings, dismissed };
     saveSettings();
@@ -388,7 +390,9 @@ const start = () => {
 
   timers = [
     setInterval(() => {
-      for (const id of scheduler.due(Date.now())) void notify(id);
+      for (const id of scheduler.due(Date.now())) {
+        notify(id).catch((error: unknown) => log('notify.failed', { id, error: String(error) }));
+      }
     }, DUE_TICK_MS),
     setInterval(render, AGE_TICK_MS),
   ];

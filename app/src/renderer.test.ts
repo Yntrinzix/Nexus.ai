@@ -317,4 +317,36 @@ describe('renderer', () => {
     rowEl('a')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(api.focusSession).toHaveBeenCalledWith('a');
   });
+
+  // Risk: keyboard users lose their place after ✕ — focus drops to <body> (QA-T6-004)
+  it('QA-T6-004: dismissing a focused row moves focus to next, then previous, then the list', async () => {
+    const { send } = await setup();
+    send(board([row('a'), row('b'), row('c')]));
+    const dismissVia = (id: string) => {
+      const close = rowEl(id)?.querySelector<HTMLButtonElement>('.dismiss');
+      close?.focus();
+      close?.click();
+    };
+    dismissVia('a');
+    expect((document.activeElement as HTMLElement).dataset.id).toBe('b');
+    dismissVia('c');
+    expect((document.activeElement as HTMLElement).dataset.id).toBe('b');
+    dismissVia('b');
+    expect(ids()).toEqual([]);
+    expect(document.activeElement).toBe(list());
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  // Risk: mouse-dismissing a row yanks focus off the control the user is on (QA-T7-005)
+  it('QA-T7-005: dismissing via ✕ while focus is outside the list leaves focus where it was', async () => {
+    const { api, send } = await setup();
+    send(board([row('a'), row('b')]));
+    const keepOnTop = document.getElementById('keep-on-top') as HTMLInputElement;
+    keepOnTop.focus();
+    expect(document.activeElement).toBe(keepOnTop);
+    rowEl('a')?.querySelector<HTMLButtonElement>('.dismiss')?.click();
+    expect(api.dismissSession).toHaveBeenCalledWith('a');
+    expect(ids()).toEqual(['b']);
+    expect(document.activeElement).toBe(keepOnTop);
+  });
 });

@@ -126,10 +126,3 @@ export const visibleBounds = (
   workAreas: readonly Bounds[],
 ): Bounds | undefined =>
   bounds && workAreas.some((area) => overlap(bounds, area)) ? bounds : undefined;
-
-/** Drops dismissed ids whose record file is gone (AC40). */
-export const pruneDismissed = (
-  dismissed: Readonly<Record<string, DismissKey>>,
-  liveIds: ReadonlySet<string>,
-): Record<string, DismissKey> =>
-  Object.fromEntries(Object.entries(dismissed).filter(([id]) => liveIds.has(id)));

@@ -7,7 +7,6 @@ import {
   type Bounds,
   defaultSettings,
   parseSettings,
-  pruneDismissed,
   readSettings,
   type Settings,
   visibleBounds,
@@ -215,18 +214,5 @@ describe('visibleBounds', () => {
 
   it('AC18 no displays → undefined', () => {
     expect(visibleBounds({ x: 0, y: 0, width: 400, height: 300 }, [])).toBeUndefined();
-  });
-});
-
-describe('pruneDismissed', () => {
-  // Risk: settings file grows forever with dismissals for deleted sessions
-  it('AC40 drops ids not live, keeps live ones, does not mutate input', () => {
-    const d = {
-      a: { state: 'done' as const, needsYouSince: null },
-      b: { state: 'needs-you' as const, needsYouSince: 5 },
-    };
-    expect(pruneDismissed(d, new Set(['b', 'z']))).toEqual({ b: d.b });
-    expect(Object.keys(d)).toEqual(['a', 'b']);
-    expect(pruneDismissed(d, new Set())).toEqual({});
   });
 });

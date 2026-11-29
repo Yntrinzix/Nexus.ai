@@ -1,3 +1,5 @@
+> Historical record of the T0 spike (2026-11-27). The spike code, `NEXUS_SPIKE_TTY` and `spike-T0.log` have since been removed; see the README for the real app.
+
 # T0 spike: run sheet (⌨️ Archangel)
 
 Evidence log: `app/docs/spike-T0.log`. Every notification show/failed/click/close, badge set and osascript result (exit code, stdout, stderr) is appended there with an ISO timestamp.

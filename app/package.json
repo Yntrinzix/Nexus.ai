@@ -12,7 +12,8 @@
     "app": "npm run build && electron-builder --mac --dir && open \"dist/mac-arm64/Nexus.app\"",
     "lint": "biome check .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "check": "npm run lint && npm run typecheck && vitest run --coverage"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
