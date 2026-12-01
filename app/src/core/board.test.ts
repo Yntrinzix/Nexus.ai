@@ -433,3 +433,32 @@ describe('X2-001 / AC40: dismissals expire on state change', () => {
     expect(input).toEqual({ a: { state: 'done', needsYouSince: null } });
   });
 });
+
+describe('Overlord (AC70)', () => {
+  const overlord = (id: string, over: Partial<SessionRecord> = {}) =>
+    rec(id, { role: 'overlord', title: 'Overlord', tty: '/dev/ttys009', ...over });
+
+  it('AC70: the Overlord session is kept out of the rows and given on its own', () => {
+    const snap = derive([rec('a'), overlord('o', { state: 'thinking' })], NOW, settings());
+    expect(ids(snap.rows)).toEqual(['a']);
+    expect(snap.overlord).toMatchObject({ id: 'o', label: 'Overlord', state: 'thinking' });
+  });
+
+  it('AC70: no Overlord session → null', () => {
+    expect(derive([rec('a')], NOW, settings()).overlord).toBeNull();
+  });
+
+  it('AC70: two Overlord records → the most recently updated live one', () => {
+    const snap = derive(
+      [
+        overlord('old', { updated: NOW - MIN }),
+        overlord('new', { updated: NOW }),
+        overlord('dead', { updated: NOW + MIN }),
+      ],
+      NOW,
+      settings({ goneIds: new Set(['dead']) }),
+    );
+    expect(snap.overlord?.id).toBe('new');
+    expect(snap.rows).toEqual([]);
+  });
+});

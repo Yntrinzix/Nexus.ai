@@ -665,3 +665,52 @@ describe('brief handlers', () => {
     expect(await createIpcHandlers(deps).openBriefUrl(url)).toBe('invalid');
   });
 });
+
+describe('activateOverlord (AC71)', () => {
+  const live = rec('o', { role: 'overlord', title: 'Overlord', tty: '/dev/ttys009' });
+  const base = (over: Partial<IpcDeps> = {}): IpcDeps => ({
+    record: () => undefined,
+    focus: vi.fn(async () => 'ok' as const),
+    dismiss: vi.fn(),
+    settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+    setSetting: vi.fn(),
+    openCommand: vi.fn(async () => 'opened' as const),
+    overlordCommand: () => "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'p'",
+    ...over,
+  });
+
+  it('AC71: no live Overlord → opens the exact command and reports the result', async () => {
+    const deps = base({ liveOverlord: () => undefined });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('opened');
+    expect(deps.openCommand).toHaveBeenCalledWith(
+      "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'p'",
+    );
+    expect(deps.focus).not.toHaveBeenCalled();
+  });
+
+  it('AC71: a denied Terminal is reported as denied', async () => {
+    const deps = base({ openCommand: vi.fn(async () => 'denied' as const) });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('denied');
+  });
+
+  it('AC71: a live Overlord is focused instead of starting another', async () => {
+    const deps = base({ liveOverlord: () => live });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('focused');
+    expect(deps.focus).toHaveBeenCalledWith('/dev/ttys009');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not-found', 'error'],
+    ['denied', 'denied'],
+  ] as const)('AC71: focus %s → %s, never a second Overlord', async (result, reply) => {
+    const deps = base({ liveOverlord: () => live, focus: vi.fn(async () => result) });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe(reply);
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC71: without an opener nothing runs', async () => {
+    const { openCommand: _unused, ...noOpener } = base();
+    expect(await createIpcHandlers(noOpener).activateOverlord()).toBe('error');
+  });
+});

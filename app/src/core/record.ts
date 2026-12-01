@@ -26,6 +26,8 @@ export interface SessionRecord {
   docs?: { path: string; kind: 'wrote' | 'read'; at: number }[];
   /** Set by Nexus when the title is Archangel's own (never read from hook files). */
   customTitle?: boolean;
+  /** `overlord`: the pinned Overlord session (NEXUS_ROLE); shown only in its own card (AC70). */
+  role?: 'overlord';
   tty: string;
   termSessionId: string;
   pid?: number;
@@ -112,6 +114,7 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
     ...(knowledgeSavedAt === undefined ? {} : { knowledgeSavedAt }),
     ...(docsUpdatedAt === undefined ? {} : { docsUpdatedAt }),
     ...(docs.length ? { docs } : {}),
+    ...(data.role === 'overlord' ? { role: 'overlord' as const } : {}),
     ...(/^[A-Za-z0-9._-]{1,128}$/.test(previousSessionId) && previousSessionId !== sessionId
       ? { previousSessionId, ...(branch ? { linkKind: 'branch' as const } : {}) }
       : {}),

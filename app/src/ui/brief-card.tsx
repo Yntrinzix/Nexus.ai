@@ -225,6 +225,14 @@ function BriefSectionsView({
         empty="Nothing waiting on you"
         actions={actions}
       />
+      {sections.worth.length > 0 && (
+        <ItemSection
+          title={`Worth a look (${sections.worth.length})`}
+          items={sections.worth}
+          empty=""
+          actions={actions}
+        />
+      )}
       <ItemSection
         title={`In flight (${sections.inflight.length + sections.more})`}
         items={sections.inflight}

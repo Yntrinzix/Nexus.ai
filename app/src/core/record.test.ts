@@ -123,3 +123,16 @@ describe('parseRecord stateSince', () => {
     expect(parseRecord('s.json', text)).not.toHaveProperty('stateSince');
   });
 });
+
+describe('role (Round 3)', () => {
+  it('AC70: keeps role "overlord" from the hook', () => {
+    expect(parse(hookRecord({ role: 'overlord', title: 'Overlord' }))?.role).toBe('overlord');
+  });
+
+  it.each(['Overlord', 'admin', '', 1, null, ['overlord'], { role: 'overlord' }])(
+    'AC70: ignores a malformed role %j',
+    (role) => {
+      expect(parse(hookRecord({ role }))).not.toHaveProperty('role');
+    },
+  );
+});

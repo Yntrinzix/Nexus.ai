@@ -31,6 +31,7 @@ import {
   setProvider,
 } from './brief';
 import { type DismissKey, derive, effectiveState, expireDismissals } from './core/board';
+import { localDate } from './core/brief';
 import { loadConfig } from './core/config';
 import { mergeRecords } from './core/discover';
 import { docLinks } from './core/docs';
@@ -62,7 +63,7 @@ import {
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab } from './terminal/close-tab';
-import { openTerminalWindow } from './terminal/open-window';
+import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
 import { AGENT_NAME } from './view';
 import { createWatcher, type WatcherUpdate } from './watcher';
 
@@ -234,12 +235,13 @@ const buildMenus = () => {
 };
 
 const render = () => {
-  const { rows, needsYouCount } = snapshot();
+  const { rows, needsYouCount, overlord } = snapshot();
   tray?.setTitle(trayTitle(needsYouCount), { fontType: 'monospacedDigit' });
   app.dock?.setBadge(badgeText(needsYouCount));
   const push: BoardPush = {
     rows,
     needsYouCount,
+    overlord,
     permission: adapter.permission,
     settings: settingsView(),
   };
@@ -525,6 +527,17 @@ const handlers = createIpcHandlers({
     return result;
   },
   openExternal: (url) => shell.openExternal(url),
+  liveOverlord: () => {
+    const id = snapshot().overlord?.id;
+    return id === undefined ? undefined : records.get(id);
+  },
+  overlordCommand: () =>
+    overlordCommand(
+      overlordPrompt(
+        path.join(config.aiHome, 'Briefs', `${localDate(new Date())}.brief.json`),
+        config.sessionsDir,
+      ),
+    ),
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -582,6 +595,12 @@ const registerIpc = () => {
   ipcMain.handle(CH.openBriefUrl, (event, url: unknown) =>
     trusted(event) ? handlers.openBriefUrl(url) : 'invalid',
   );
+  ipcMain.handle(CH.activateOverlord, async (event) => {
+    if (!trusted(event)) return 'error';
+    const result = await handlers.activateOverlord();
+    log('overlord.activate', { result });
+    return result;
+  });
   ipcMain.handle(CH.copyResume, (event, id: unknown) =>
     trusted(event) ? handlers.copyResume(id) : '',
   );

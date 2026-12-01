@@ -17,6 +17,7 @@ import type {
   FocusReply,
   OpenDocReply,
   OpenUrlReply,
+  OverlordReply,
   ParentReply,
   RunBriefReply,
   SetProviderReply,
@@ -70,6 +71,7 @@ const setup = async () => {
   let briefListener: (push: BriefPush) => void = () => {};
   let focusReply: FocusReply = 'ok';
   let closeReply: CloseReply = 'hidden';
+  let overlordReply: OverlordReply = 'opened';
   const api = {
     onSessions: vi.fn((cb: (push: BoardPush) => void) => {
       listener = cb;
@@ -115,6 +117,7 @@ const setup = async () => {
     ),
     undeferBriefItem: vi.fn(async (_id: string): Promise<DeferReply> => 'saved'),
     openBriefUrl: vi.fn(async (_url: string): Promise<OpenUrlReply> => 'opened'),
+    activateOverlord: vi.fn(async (): Promise<OverlordReply> => overlordReply),
   } satisfies NexusApi;
   await act(async () => {
     render(<App api={api} />);
@@ -128,6 +131,9 @@ const setup = async () => {
     },
     closeWith: (reply: CloseReply) => {
       closeReply = reply;
+    },
+    overlordWith: (reply: OverlordReply) => {
+      overlordReply = reply;
     },
   };
 };
@@ -777,5 +783,53 @@ describe('renderer', () => {
     expect(brief?.dataset.state).toBe('missing');
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
     expect(api.runBrief).toHaveBeenCalled();
+  });
+});
+
+describe('pinned Overlord card (AC70, AC71)', () => {
+  const pinned = () => document.querySelector<HTMLElement>('.overlord-card');
+
+  it('AC70: shows "Not running" under the brief when there is no Overlord session', async () => {
+    const { send } = await setup();
+    await send(board([row('a')]));
+    expect(pinned()?.textContent).toContain('Overlord');
+    expect(pinned()?.textContent).toContain('Not running');
+    const brief = document.querySelector('.brief-card');
+    expect(brief?.compareDocumentPosition(pinned() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it.each([
+    ['thinking', 'Thinking'],
+    ['needs-you', 'Waiting on you'],
+    ['done', 'Your turn'],
+    ['idle', 'Open'],
+  ] as const)('AC70: a live %s Overlord reads %s and is not in the grid', async (state, label) => {
+    const { send } = await setup();
+    await send(board([row('a')], { overlord: row('o', { label: 'Overlord', state }) }));
+    expect(pinned()?.textContent).toContain(label);
+    expect(pinned()?.textContent).not.toContain('Not running');
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('AC70: clicking the live Overlord focuses its terminal', async () => {
+    const { send, api } = await setup();
+    await send(board([], { overlord: row('o', { label: 'Overlord', state: 'thinking' }) }));
+    fireEvent.click(within(pinned() as HTMLElement).getByRole('button', { name: /Thinking/ }));
+    await settle();
+    expect(api.focusSession).toHaveBeenCalledWith('o');
+  });
+
+  it.each([
+    ['opened', 'Overlord started'],
+    ['denied', 'Nexus isn’t allowed to control Terminal'],
+    ['error', 'Couldn’t start Overlord'],
+  ] as const)('AC71: Activate Overlord → %s shows "%s"', async (reply, note) => {
+    const { send, api, overlordWith } = await setup();
+    overlordWith(reply);
+    await send(board([]));
+    fireEvent.click(screen.getByRole('button', { name: 'Activate Overlord' }));
+    await settle();
+    expect(api.activateOverlord).toHaveBeenCalledWith();
+    expect(pinned()?.textContent).toContain(note);
   });
 });

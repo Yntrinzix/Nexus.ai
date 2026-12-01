@@ -78,3 +78,18 @@ export const branchCommand = (
   const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
   return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
+
+/** First prompt for the Overlord: read-only review of today's brief and the board; it asks before any write. */
+export const overlordPrompt = (briefJsonPath: string, sessionsDir: string) =>
+  [
+    'You are the Overlord: you review my work across clients and keep my notes true.',
+    `Today's brief is ${briefJsonPath} and the live sessions are in ${sessionsDir}; ~/.nexus/bin/nexus-status prints the same picture.`,
+    'Review "Worth a look" first, then "Needs you". Check ticket notes, docs, Jira and PRs as needed.',
+    'Propose any progress.md changes and ask before writing anything.',
+    'Never push, comment or transition anything.',
+    'Start with a short summary and your top suggestions.',
+  ].join(' ');
+
+/** `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord <prompt>` (AC71). */
+export const overlordCommand = (prompt: string) =>
+  `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`;

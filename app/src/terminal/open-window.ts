@@ -5,6 +5,8 @@ export {
   branchPrompt,
   continueCommand,
   continuePrompt,
+  overlordCommand,
+  overlordPrompt,
   resumeCommandIn,
   shellQuote,
 } from './commands';

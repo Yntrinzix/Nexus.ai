@@ -78,6 +78,8 @@ export interface BoardSettings {
 export interface BoardSnapshot {
   rows: RowView[];
   needsYouCount: number;
+  /** The live Overlord session, most recently updated first; never among `rows` (AC70). */
+  overlord: RowView | null;
 }
 
 const RANK: Record<EffectiveState, number> = {
@@ -269,9 +271,20 @@ export const derive = (
   );
   settings = { ...settings, liveIds };
   const visible = records.filter((record) => !isDismissed(record, settings.dismissed));
+  const overlord = records
+    .filter((record) => record.role === 'overlord' && liveIds.has(record.sessionId))
+    .reduce<SessionRecord | null>(
+      (latest, record) => (latest && latest.updated >= record.updated ? latest : record),
+      null,
+    );
   return {
-    rows: sortRows(visible, now, settings),
+    rows: sortRows(
+      visible.filter((record) => record.role !== 'overlord'),
+      now,
+      settings,
+    ),
     needsYouCount: needsYouCount(visible, now, settings),
+    overlord: overlord ? toRow(overlord, now, settings) : null,
   };
 };
 

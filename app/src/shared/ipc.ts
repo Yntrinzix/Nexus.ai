@@ -37,6 +37,7 @@ export const CH = {
   deferBrief: 'brief:defer',
   undeferBrief: 'brief:undefer',
   openBriefUrl: 'brief:open-url',
+  activateOverlord: 'overlord:activate',
 } as const;
 
 export const AUTOMATION_SETTINGS_URL =
@@ -54,6 +55,8 @@ export interface SettingsView {
 
 export interface BoardPush {
   rows: RowView[];
+  /** The pinned Overlord session, or null when none is running (AC70). */
+  overlord?: RowView | null;
   needsYouCount: number;
   /** Automation permission; `denied` means show the -1743 banner (AC25). */
   permission: Permission;
@@ -95,6 +98,9 @@ export type DeferReply = 'saved' | 'invalid' | 'error';
 
 /** `invalid`: not a GitHub or Jira browse URL, so nothing was opened (AC64). */
 export type OpenUrlReply = 'opened' | 'invalid' | 'error';
+
+/** `focused`: the live Overlord's tab. `opened`: a new Overlord terminal (AC71). */
+export type OverlordReply = 'focused' | 'opened' | 'denied' | 'error';
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
 export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
@@ -197,6 +203,10 @@ export interface IpcDeps {
   clearDeferral?: (id: string) => Promise<DeferReply>;
   /** shell.openExternal; injectable so tests prove a bad URL never reaches it. */
   openExternal?: (url: string) => Promise<void>;
+  /** The live Overlord session, if any (AC70). */
+  liveOverlord?: () => SessionRecord | undefined;
+  /** The full Overlord launch command; main builds it from its own paths (AC71, AC72). */
+  overlordCommand?: () => string;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -319,6 +329,17 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
     } catch {
       return 'error';
     }
+  },
+  /** Focuses the live Overlord, else starts one; never a second while one is live (AC71). */
+  activateOverlord: async (): Promise<OverlordReply> => {
+    const live = deps.liveOverlord?.();
+    if (live?.tty) {
+      const result = await deps.focus(live.tty);
+      if (result === 'ok') return 'focused';
+      return result === 'denied' ? 'denied' : 'error';
+    }
+    if (!deps.openCommand || !deps.overlordCommand) return 'error';
+    return deps.openCommand(deps.overlordCommand());
   },
   getSettings: (): SettingsView => deps.settings(),
   setSetting: (key: unknown, value: unknown): boolean => {

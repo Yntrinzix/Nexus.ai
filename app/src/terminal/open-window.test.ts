@@ -7,6 +7,8 @@ import {
   continuePrompt,
   OPEN_SCRIPT,
   openTerminalWindow,
+  overlordCommand,
+  overlordPrompt,
   resumeCommandIn,
   shellQuote,
 } from './open-window';
@@ -97,5 +99,42 @@ describe('branch command', () => {
     ['no folder', 'copilot', '', ID, AT],
   ])('refuses a %s', (_name, agent, cwd, id, at) => {
     expect(branchCommand(agent, cwd, id, '', at, 'x')).toBeNull();
+  });
+});
+
+describe('overlord command (AC71, AC72)', () => {
+  const prompt = overlordPrompt(
+    '/Users/me/.ai/Briefs/2026-12-01.brief.json',
+    '/Users/me/.nexus/sessions',
+  );
+
+  it('AC71: opens exactly cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord <prompt>', () => {
+    expect(overlordCommand('hello')).toBe(
+      "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'hello'",
+    );
+    expect(overlordCommand(prompt)).toBe(
+      `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`,
+    );
+  });
+
+  it('AC71: shell metacharacters in the paths stay one plain word', () => {
+    const hostile = overlordPrompt("/tmp/it's $(id)/b.json", '/tmp/`id`; rm -rf x');
+    const command = overlordCommand(hostile);
+    const argument = command.slice(command.indexOf('bin/overlord ') + 'bin/overlord '.length);
+    expect(execFileSync('/bin/sh', ['-c', `printf %s ${argument}`], { encoding: 'utf8' })).toBe(
+      hostile,
+    );
+  });
+
+  it('AC72: the prompt names the brief and sessions dir, review order, and asks before writing', () => {
+    expect(prompt).toContain('/Users/me/.ai/Briefs/2026-12-01.brief.json');
+    expect(prompt).toContain('/Users/me/.nexus/sessions');
+    expect(prompt).toContain('~/.nexus/bin/nexus-status');
+    expect(prompt.indexOf('Worth a look')).toBeGreaterThan(-1);
+    expect(prompt.indexOf('Worth a look')).toBeLessThan(prompt.indexOf('Needs you'));
+    expect(prompt).toMatch(/progress\.md/);
+    expect(prompt).toMatch(/ask before writing/i);
+    expect(prompt).toMatch(/never push/i);
+    expect(prompt.length).toBeLessThanOrEqual(900);
   });
 });

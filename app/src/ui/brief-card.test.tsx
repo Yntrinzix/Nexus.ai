@@ -236,7 +236,14 @@ describe('BriefCard', () => {
     const withSections = (over: Partial<BriefSections> = {}) =>
       push({
         brief: view({
-          sections: { needs: [item()], inflight: [ticket], more: 2, deferred: [], ...over },
+          sections: {
+            needs: [item()],
+            inflight: [ticket],
+            worth: [],
+            more: 2,
+            deferred: [],
+            ...over,
+          },
         }),
       });
     const actions = (name: RegExp) => {
@@ -363,6 +370,38 @@ describe('BriefCard', () => {
       );
       expect(card()?.querySelector('img, b')).toBeNull();
       expect(card()?.textContent).toContain('<img src=x onerror=alert(1)>');
+    });
+    describe('Worth a look (Round 3)', () => {
+      const worth = item({
+        id: 'worth:approved-unmerged:nexus#12',
+        sig: 'feedbeef01',
+        client: 'Nexus',
+        ticket: 'MCS27-40',
+        text: 'nexus PR #12 approved 4d ago, still open',
+        section: 'worth',
+      });
+      const headings = () =>
+        screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
+
+      it('AC66: Worth a look (n) sits between Needs you and In flight', () => {
+        setup(withSections({ worth: [worth] }));
+        expect(headings()).toEqual(['Needs you (1)', 'Worth a look (1)', 'In flight (3)']);
+        expect(card()?.textContent).toContain('approved 4d ago, still open');
+      });
+
+      it('AC66: no Worth a look heading when there is nothing in it', () => {
+        setup(withSections());
+        expect(screen.queryByRole('heading', { name: /Worth a look/ })).toBeNull();
+      });
+
+      it('AC67: a worth item defers through the same menu', async () => {
+        const { onDefer } = setup(withSections({ worth: [worth] }));
+        const menu = actions(/Actions for MCS27-40/);
+        expect(within(menu).getByRole('menuitem', { name: 'Open on GitHub' })).not.toBeNull();
+        fireEvent.click(within(menu).getByRole('menuitem', { name: 'Defer for good' }));
+        await settle();
+        expect(onDefer).toHaveBeenCalledWith(worth.id, 'forever', 'feedbeef01');
+      });
     });
   });
 });

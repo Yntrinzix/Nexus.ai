@@ -49,6 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import { TONE } from './lib/tones';
 import { cn } from './lib/utils';
+import { OverlordCard } from './overlord-card';
 import { SessionCard } from './session-card';
 import { Toast, useToast } from './toast';
 
@@ -326,6 +327,12 @@ export function App({ api }: { api: NexusApi }) {
             onDefer={api.deferBriefItem}
             onUndefer={api.undeferBriefItem}
             onOpenUrl={api.openBriefUrl}
+          />
+
+          <OverlordCard
+            row={state.latest?.overlord ?? null}
+            onFocus={(id) => void focus(id)}
+            onActivate={api.activateOverlord}
           />
 
           <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">

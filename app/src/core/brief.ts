@@ -156,12 +156,14 @@ export interface BriefItem {
   url: string;
   age: number;
   /** Where the run put it; an Undefer restores it there (brief.json `section`). */
-  section: 'needs' | 'inflight';
+  section: 'needs' | 'inflight' | 'worth';
 }
 
 export interface BriefSections {
   needs: BriefItem[];
   inflight: BriefItem[];
+  /** Mismatches that need judgement (AC66). */
+  worth: BriefItem[];
   /** In-flight lines past the 5 shown (AC54). */
   more: number;
   deferred: BriefItem[];
@@ -170,7 +172,7 @@ export interface BriefSections {
 export const DEFER_MODES = ['change', 'week', 'forever'] as const;
 export type DeferMode = (typeof DEFER_MODES)[number];
 
-const DEFER_ID = /^(pr|ticket|repo):./s;
+const DEFER_ID = /^(pr|ticket|repo|worth):./s;
 const DEFER_ID_MAX = 200;
 const SIG = /^[0-9a-f]{6,40}$/;
 const OPENABLE_URLS = [
@@ -202,6 +204,8 @@ export const isOpenableUrl = (value: unknown): value is string =>
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
+const SECTIONS = ['needs', 'inflight', 'worth'] as const;
+
 const itemsOf = (value: unknown): BriefItem[] =>
   Array.isArray(value)
     ? value.flatMap((entry) =>
@@ -215,7 +219,7 @@ const itemsOf = (value: unknown): BriefItem[] =>
                 text: entry.text,
                 url: text(entry.url),
                 age: typeof entry.age === 'number' && Number.isFinite(entry.age) ? entry.age : 0,
-                section: entry.section === 'inflight' ? ('inflight' as const) : ('needs' as const),
+                section: SECTIONS.find((name) => name === entry.section) ?? ('needs' as const),
               },
             ]
           : [],
@@ -229,6 +233,7 @@ export const parseSections = (raw: string | null): BriefSections | null => {
   return {
     needs: itemsOf(brief.needs),
     inflight: itemsOf(brief.inflight),
+    worth: itemsOf(brief.worth),
     more: typeof brief.more === 'number' && brief.more > 0 ? Math.floor(brief.more) : 0,
     deferred: itemsOf(brief.deferred),
   };
@@ -278,10 +283,12 @@ export const applyDeferrals = (
   return {
     needs: byAge([...sections.needs.filter((item) => !hidden(item)), ...back('needs')]),
     inflight: byAge([...sections.inflight.filter((item) => !hidden(item)), ...back('inflight')]),
+    worth: byAge([...sections.worth.filter((item) => !hidden(item)), ...back('worth')]),
     more: sections.more,
     deferred: [
       ...sections.needs.filter(hidden),
       ...sections.inflight.filter(hidden),
+      ...sections.worth.filter(hidden),
       ...sections.deferred.filter(hidden),
     ],
   };

@@ -226,6 +226,7 @@ const item = (over: Partial<BriefItem> = {}): BriefItem => ({
 
 const sectionsOf = (over: Partial<BriefSections> = {}): BriefSections => ({
   needs: [item()],
+  worth: [],
   inflight: [
     item({ id: 'ticket:MCS27-3', sig: '212d64de42e7', text: 'MCS27-3 · in-review', url: '' }),
   ],
@@ -276,6 +277,7 @@ describe('parseSections', () => {
         },
       ],
       inflight: [],
+      worth: [],
       more: 0,
       deferred: [],
     });
@@ -464,5 +466,53 @@ describe('defer validation', () => {
     null,
   ])('AC64: %j may not be opened', (url) => {
     expect(isOpenableUrl(url)).toBe(false);
+  });
+});
+
+describe('Worth a look (Round 3)', () => {
+  const worth = item({
+    id: 'worth:done-unpushed:MCS27-9',
+    sig: 'feedbeef01',
+    text: 'MCS27-9 is Done but nexus has unpushed commits',
+    url: '',
+    section: 'worth',
+  });
+
+  it('AC67: parseSections reads worth and keeps a deferred worth item in worth', () => {
+    const raw = JSON.stringify({
+      needs: [],
+      inflight: [],
+      worth: [worth],
+      deferred: [{ ...worth, id: 'worth:blocked-long:MCS27-1' }],
+    });
+    const sections = parseSections(raw);
+    expect(sections?.worth).toEqual([worth]);
+    expect(sections?.deferred[0]?.section).toBe('worth');
+  });
+
+  it.each([undefined, 'nope', 3, { id: 'x' }, null])(
+    'AC67: missing or malformed worth (%j) → []',
+    (value) => {
+      expect(parseSections(JSON.stringify({ needs: [], worth: value }))?.worth).toEqual([]);
+    },
+  );
+
+  it('AC67: worth items defer and undefer like the others', () => {
+    const hidden = applyDeferrals(
+      sectionsOf({ worth: [worth] }),
+      JSON.stringify({ [worth.id]: { mode: 'forever' } }),
+      TODAY,
+    );
+    expect(hidden.worth).toEqual([]);
+    expect(hidden.deferred.map((i) => i.id)).toEqual([worth.id]);
+    const restored = applyDeferrals(sectionsOf({ deferred: [worth] }), '{}', TODAY);
+    expect(restored.worth.map((i) => i.id)).toEqual([worth.id]);
+    expect(restored.needs.map((i) => i.id)).toEqual(['pr:nexus#12']);
+  });
+
+  it('AC67: isDeferId accepts worth: ids', () => {
+    expect(isDeferId('worth:approved-unmerged:nexus#12')).toBe(true);
+    expect(isDeferId('worth:')).toBe(false);
+    expect(isDeferId('worthless:x')).toBe(false);
   });
 });

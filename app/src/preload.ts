@@ -11,6 +11,7 @@ import {
   type FocusReply,
   type OpenDocReply,
   type OpenUrlReply,
+  type OverlordReply,
   type ParentReply,
   type RunBriefReply,
   type SetProviderReply,
@@ -65,6 +66,8 @@ const api = {
   undeferBriefItem: (id: string): Promise<DeferReply> => ipcRenderer.invoke(CH.undeferBrief, id),
   /** Opens a GitHub or Jira link; main refuses anything else. */
   openBriefUrl: (url: string): Promise<OpenUrlReply> => ipcRenderer.invoke(CH.openBriefUrl, url),
+  /** Focuses the live Overlord, else opens one; main builds the command. */
+  activateOverlord: (): Promise<OverlordReply> => ipcRenderer.invoke(CH.activateOverlord),
   getSettings: (): Promise<SettingsView> => ipcRenderer.invoke(CH.getSettings),
   setSetting: (key: SettingKey, value: boolean): Promise<boolean> =>
     ipcRenderer.invoke(CH.setSetting, key, value),
