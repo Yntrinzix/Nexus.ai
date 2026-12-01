@@ -94,6 +94,13 @@ export function BriefCard({ push, onRunNow, onSetProvider }: Props) {
   const [open, setOpen] = useState(true);
   const [note, setNote] = useState('');
   const brief = push?.brief ?? null;
+  const stamp = brief?.generatedAt;
+  // A new brief answers any earlier Run now / provider note (e.g. "isn't installed" from before the install)
+  const [noteFor, setNoteFor] = useState(stamp);
+  if (stamp !== noteFor) {
+    setNoteFor(stamp);
+    setNote('');
+  }
   const missing = push?.state === 'missing';
   const failing = brief?.sources.filter((source) => source.status !== 'ok') ?? [];
   const generated = brief

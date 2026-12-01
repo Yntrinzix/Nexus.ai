@@ -114,6 +114,24 @@ describe('BriefCard', () => {
     expect(card()?.textContent).toContain('The brief job isn’t installed');
   });
 
+  it('AC17: a new brief clears an old Run now note, so "isn’t installed" never outlives the install', async () => {
+    const { onRunNow, onSetProvider, rerender } = setup(push({ brief: null, state: 'missing' }));
+    onRunNow.mockResolvedValueOnce('not-installed');
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await settle();
+    expect(card()?.textContent).toContain('The brief job isn’t installed');
+    rerender(
+      <TooltipProvider>
+        <BriefCard
+          push={push({ brief: view({ generatedAt: 99 }) })}
+          onRunNow={onRunNow}
+          onSetProvider={onSetProvider}
+        />
+      </TooltipProvider>,
+    );
+    expect(card()?.textContent).not.toContain('isn’t installed');
+  });
+
   it('AC17: Run now reports started and error', async () => {
     const { onRunNow } = setup(push());
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
