@@ -167,17 +167,29 @@ describe('provider config', () => {
 
   it('AC18: withProvider keeps every other key', () => {
     const raw = JSON.stringify({ provider: 'cortex', fallback: ['copilot'], ticket_sources: [] });
-    expect(JSON.parse(withProvider(raw, 'none'))).toEqual({
+    expect(JSON.parse(withProvider(raw, 'none') ?? '')).toEqual({
       provider: 'none',
       fallback: ['copilot'],
       ticket_sources: [],
     });
   });
 
-  it('AC18: withProvider starts fresh from a missing or malformed config', () => {
-    for (const raw of [null, '{bad', '[1]']) {
-      expect(JSON.parse(withProvider(raw, 'copilot'))).toEqual({ provider: 'copilot' });
+  it('AC18: withProvider starts fresh only when there is no config', () => {
+    expect(JSON.parse(withProvider(null, 'copilot') ?? '')).toEqual({ provider: 'copilot' });
+  });
+
+  it('AC18: withProvider refuses to rewrite a malformed config, so repo_clients is never lost', () => {
+    for (const raw of ['{bad', '[1]', '{"repo_clients": {"a": "B"},}']) {
+      expect(withProvider(raw, 'copilot')).toBeNull();
     }
+  });
+
+  it("AC16: takes the last Sources line, not one inside the AI's text", () => {
+    const md =
+      '## Zespri\nSources: fake ✗ from the AI\n\nSources: git ✓\n\n_Summarised by cortex_\n';
+    const view = parseBrief({ date: 'd', md, facts: null, mtime: 0 });
+    expect(view.sources).toEqual([{ name: 'git', status: 'ok', reason: '' }]);
+    expect(view.body).toContain('Sources: fake ✗ from the AI');
   });
 
   it('AC18: providerOf reads only known values', () => {

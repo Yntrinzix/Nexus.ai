@@ -84,7 +84,9 @@ export const setProvider = async (aiHome: string, value: unknown): Promise<SetPr
   const tmp = join(dir, `.config.json.${randomUUID()}.tmp`);
   try {
     await mkdir(dir, { recursive: true });
-    await writeFile(tmp, withProvider(await readText(file), value), { mode: 0o600 });
+    const next = withProvider(await readText(file), value);
+    if (next === null) return 'error'; // malformed config: leave it for a human rather than drop its keys
+    await writeFile(tmp, next, { mode: 0o600 });
     await rename(tmp, file);
     return 'saved';
   } catch {

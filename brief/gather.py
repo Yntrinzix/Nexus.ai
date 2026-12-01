@@ -12,14 +12,20 @@ import os
 import re
 import subprocess
 import threading
+import sys
 import time
 from pathlib import Path
 
-TICKET = re.compile(r"([A-Za-z][A-Za-z0-9]*-\d+)")  # same matching as ~/.ai/harness/hooks/handover.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import procs  # noqa: E402
+
+# Uppercase project key, so version-ish branches (node-22, vite-5) aren't read as tickets; stricter than handover.py
+TICKET = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-\d+)(?![0-9])")
 FIELDS = ("title", "state", "next", "blocked_on", "updated")
 FIELD_MAX = 240  # progress.md fields can be paragraphs; the brief and the AI prompt only need the gist
 CLOSED = {"done", "cancelled", "canceled", "closed", "resolved", "rejected"}
-CMD_TIMEOUT = 20
+CMD_TIMEOUT = 10  # per command; each_repo stops starting repos at half the source budget, so it fits
+DEADLINE_SHARE = 0.5
 ADAPTERS = {}  # remote ticket systems, by `type`; v1 ships none (D1)
 
 
@@ -43,10 +49,10 @@ def run_source(name, fn, timeout_s, cfg=None):
     def work():
         try:
             got = fn(cfg)
-            box["reason"] = "; ".join(getattr(got, "errors", None) or [])
+            box["reason"] = procs.redact("; ".join(getattr(got, "errors", None) or []))
             box["items"] = list(got)
         except Exception as e:  # any failure is data for the brief, not a crash
-            box["error"] = "%s: %s" % (type(e).__name__, e) if str(e) else type(e).__name__
+            box["error"] = procs.redact("%s: %s" % (type(e).__name__, e) if str(e) else type(e).__name__)
 
     start = time.monotonic()
     t = threading.Thread(target=work, daemon=True)
@@ -84,9 +90,11 @@ def discover_repos(projects_dir):
 
 
 def sh(argv, cwd):
-    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=CMD_TIMEOUT,
-                       env=dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0"))
-    return r.returncode, r.stdout.strip(), r.stderr.strip()
+    try:
+        rc, out, err = procs.run(argv, cwd, CMD_TIMEOUT, env=dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0"))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("%s timed out after %ss" % (argv[0], CMD_TIMEOUT)) from None
+    return rc, out.strip(), err.strip()
 
 
 def frontmatter(text):
@@ -104,7 +112,7 @@ def frontmatter(text):
 
 
 def cap(value):
-    value = " ".join(value.split())
+    value = procs.redact(" ".join(value.split()))
     return value if len(value) <= FIELD_MAX else value[:FIELD_MAX - 1].rstrip() + "…"
 
 
@@ -141,7 +149,11 @@ def each_repo(cfg, fn, include_worktrees=True):
     """Run fn per repo. A failing repo is named in the reason; the source only fails when every repo did."""
     items, errors = [], []
     repos = [r for r in discover_repos(projects_home()) if include_worktrees or not r["worktree"]]
-    for repo in repos:
+    deadline = time.monotonic() + (cfg or {}).get("timeout_s", 30) * DEADLINE_SHARE
+    for n, repo in enumerate(repos):
+        if time.monotonic() > deadline:  # keep what we have rather than lose it all to the source timeout
+            errors.append("out of time: skipped %s" % ", ".join(r["name"] for r in repos[n:]))
+            break
         try:
             item = fn(repo)
             if item is not None:
@@ -176,12 +188,17 @@ def pr_state(repo):
     rc, remote, _ = sh(["git", "remote", "get-url", "origin"], repo["path"])
     if rc or "github.com" not in remote:
         return None  # PRs only exist for GitHub remotes
-    rc, out, err = sh(["gh", "pr", "list", "--state", "open", "--search", "involves:@me",
-                       "--json", "number,title,headRefName,url,reviewDecision"], repo["path"])
-    if rc:
-        raise RuntimeError(err or "gh failed")
-    return [repo_item(repo, "pr", branch=p.get("headRefName", ""), number=p.get("number"), title=p.get("title", ""),
-                      url=p.get("url", ""), review=p.get("reviewDecision") or "") for p in json.loads(out or "[]")]
+    found = {}
+    for role, query in (("yours", "author:@me"), ("review requested", "review-requested:@me")):
+        rc, out, err = sh(["gh", "pr", "list", "--state", "open", "--search", query, "--limit", "50",
+                           "--json", "number,title,headRefName,url,reviewDecision"], repo["path"])
+        if rc:
+            raise RuntimeError(err.splitlines()[0] if err else "gh failed")
+        for p in json.loads(out or "[]"):
+            found.setdefault(p.get("number"), repo_item(
+                repo, "pr", branch=p.get("headRefName", ""), number=p.get("number"), title=cap(p.get("title", "")),
+                url=p.get("url", ""), review=p.get("reviewDecision") or "", role=role))
+    return list(found.values())
 
 
 def unsupported(entry):

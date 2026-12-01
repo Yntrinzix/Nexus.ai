@@ -102,6 +102,14 @@ describe('setProvider', () => {
     },
   );
 
+  it('AC18: a malformed config is left untouched and reports error', async () => {
+    const broken = '{"provider":"cortex","repo_clients":{"zespri-*":"Zespri"},}';
+    const home = await aiHome({ 'config.json': broken });
+    expect(await setProvider(home, 'copilot')).toBe('error');
+    expect(readFileSync(join(home, 'Briefs', 'config.json'), 'utf8')).toBe(broken);
+    expect(readdirSync(join(home, 'Briefs'))).toEqual(['config.json']);
+  });
+
   it('AC18: an unwritable AI home reports error', async () => {
     const home = await aiHome();
     rmSync(join(home, 'Briefs'), { recursive: true });

@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gather  # noqa: E402
+import procs  # noqa: E402
 import summarise  # noqa: E402
 
 
@@ -24,13 +25,21 @@ def main(argv):
         except BlockingIOError:
             print("brief: already running")
             return 0
-        cfg = summarise.load_config(ai)
-        facts = gather.gather(cfg)
-        gather.write_facts(facts, ai)
         try:
-            result = summarise.summarise(facts, cfg, ai)
-        except OSError as e:
-            print("brief: could not write the brief: %s" % e, file=sys.stderr)
+            cfg = summarise.load_config(ai)
+            facts = gather.gather(cfg)
+            result = summarise.summarise(facts, cfg, ai)  # before write_facts: it compares with the last brief's facts
+            gather.write_facts(facts, ai)
+        except Exception as e:  # never leave the morning without a brief that says what broke
+            reason = procs.redact("%s: %s" % (type(e).__name__, e))
+            print("brief: failed: %s" % reason, file=sys.stderr)
+            try:
+                stamp = gather.now()
+                (briefs / ("%s.md" % stamp.date().isoformat())).write_text(
+                    "# Brief — %s\n\nThe brief didn't finish: %s\n\nSee %s\n" % (
+                        stamp.strftime("%a %d %b %Y, %H:%M"), reason, briefs / "run.log"))
+            except OSError:
+                pass
             return 1
         print("brief: %s (%s)" % (result["path"], result["provider_used"]))
         return 0

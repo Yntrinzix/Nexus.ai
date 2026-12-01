@@ -160,16 +160,17 @@ def brief_plist():
         "ProgramArguments": ["/usr/bin/python3", str(BRIEF_RUN)],
         # One entry per weekday; launchd runs a missed calendar job once on wake
         "StartCalendarInterval": [{"Weekday": d, "Hour": 8, "Minute": 30} for d in range(1, 6)],
-        "EnvironmentVariables": {"PATH": path},
+        "EnvironmentVariables": dict({"PATH": path}, **({"NEXUS_AI_HOME": str(ai)} if os.environ.get("NEXUS_AI_HOME") else {})),
         "StandardOutPath": str(ai / "Briefs" / "run.log"),
         "StandardErrorPath": str(ai / "Briefs" / "run.log"),
     }
 
 
 def launchctl(*args):
+    """Return code of launchctl, or 0 under NEXUS_NO_LAUNCHCTL (tests)."""
     if os.environ.get("NEXUS_NO_LAUNCHCTL"):
-        return
-    subprocess.run(["launchctl", *args], capture_output=True)
+        return 0
+    return subprocess.run(["launchctl", *args], capture_output=True).returncode
 
 
 def brief(uninstall, dry):
@@ -198,14 +199,23 @@ def brief(uninstall, dry):
         write_atomic(config, json.dumps({"provider": "none", "fallback": []}, indent=2) + "\n")
         print("wrote %s (facts only, no AI)" % config)
     if target.exists() and target.read_bytes() == data:
-        print("Nothing to change: the brief job is already installed.")
+        if launchctl("print", "%s/%s" % (domain, BRIEF_LABEL)) == 0:
+            print("Nothing to change: the brief job is already installed.")
+            return 0
+        print("plist is current but the job isn't loaded: loading it")
+        if launchctl("bootstrap", domain, str(target)):
+            print("launchctl bootstrap failed: the brief won't run until it loads", file=sys.stderr)
+            return 1
+        print("loaded %s" % target)
         return 0
     agents.mkdir(parents=True, exist_ok=True)
     launchctl("bootout", domain, str(target))  # reload so a changed schedule takes effect
     tmp = target.with_name("." + target.name + ".nexus.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, target)
-    launchctl("bootstrap", domain, str(target))
+    if launchctl("bootstrap", domain, str(target)):
+        print("wrote %s but launchctl bootstrap failed: the brief won't run until it loads" % target, file=sys.stderr)
+        return 1
     print("installed %s (08:30 Mon–Fri)" % target)
     return 0
 

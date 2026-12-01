@@ -171,7 +171,7 @@ class Gather(Sandbox):
     def test_AC2_long_progress_fields_are_capped(self):
         t = self.ai / "Tickets" / "Zespri" / "MCS27-3"
         t.mkdir()
-        (t / "progress.md").write_text("---\nid: MCS27-3\nstate: %s\nnext: short\n---\n" % ("x" * 2000))
+        (t / "progress.md").write_text("---\nid: MCS27-3\nstate: %s\nnext: short\n---\n" % ("deployed to tst " * 150))
         facts = self.gather.gather(self.cfg())
         item = next(i for s in facts["sources"] for i in s["items"] if i.get("ticket") == "MCS27-3")
         self.assertLessEqual(len(item["state"]), self.gather.FIELD_MAX)

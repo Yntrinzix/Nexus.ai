@@ -6,24 +6,33 @@ there is nothing for the agent to go and do, and an unattended run can't act on 
 
 import re
 import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import procs  # noqa: E402
 
 PROVIDERS = ("cortex", "copilot", "none")
 ASKING = re.compile(r"\b(proceed|confirm|want me to|shall i|should i)\b", re.I)
+# Probed 2026-12-01 with a canary file: Bash..Task (cortex) and shell/write (copilot) were refused.
+# Skill and SqlExecute names for cortex are unverified; the facts-only default (D4) makes no AI call at all.
+CORTEX_DENY = "Bash,Read,Write,Edit,Glob,Grep,WebFetch,Task,Skill,SqlExecute"
+COPILOT_DENY = ("shell", "write")
 
 
 def build_argv(provider, prompt):
     # Slim flags cut the harness context each call carries (measured 2026-12-01: copilot 117k -> 33k input tokens)
     if provider == "cortex":
-        return ["cortex", "-p", prompt, "--no-mcp"]
+        return ["cortex", "-p", prompt, "--no-mcp", "--disallowed-tools", CORTEX_DENY]
     if provider == "copilot":
-        return ["copilot", "-p", prompt, "--no-custom-instructions", "--disable-builtin-mcps", "--available-tools", "--no-ask-user"]
+        deny = [f for tool in COPILOT_DENY for f in ("--deny-tool", tool)]
+        return ["copilot", "-p", prompt, "--no-ask-user", "--no-custom-instructions", "--disable-builtin-mcps", *deny]
     raise ValueError("no argv for provider %r" % provider)
 
 
 def default_runner(cwd):
     def run(argv, timeout_s):
-        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout, r.stderr
+        return procs.run(argv, cwd, timeout_s)
     return run
 
 
@@ -47,7 +56,8 @@ def call(provider, prompt, runner, timeout_s=180):
     out = out or ""
     if rc != 0:
         detail = (err or out or "").strip().splitlines()
-        return {"ok": False, "text": "", "reason": "exit %s: %s" % (rc, detail[-1] if detail else "no output"), "usage": None}
+        reason = "exit %s: %s" % (rc, detail[-1] if detail else "no output")
+        return {"ok": False, "text": "", "reason": procs.redact(reason), "usage": None}
     if not out.strip():
         return {"ok": False, "text": "", "reason": "empty output", "usage": None}
     if asks_instead_of_answering(out):

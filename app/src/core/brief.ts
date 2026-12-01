@@ -103,7 +103,8 @@ export const parseBrief = (input: {
   const footerAt = lines.findLastIndex((line) => line.trim() !== '');
   const footer = lines[footerAt];
   const hasFooter = footer !== undefined && footer.startsWith('_') && footerProvider(footer) !== '';
-  const sourcesLine = lines.find((line) => line.startsWith(SOURCES_PREFIX));
+  // The summariser writes the real one after the body, so a 'Sources:' line inside AI text never wins
+  const sourcesLine = lines.findLast((line) => line.startsWith(SOURCES_PREFIX));
   const facts = parseJson(input.facts);
   const stamp =
     isObject(facts) && typeof facts.generated_at === 'string'
@@ -134,8 +135,9 @@ export const providerOf = (raw: string | null): Provider | null => {
   return isObject(config) && isProvider(config.provider) ? config.provider : null;
 };
 
-/** config.json text with `provider` set and every other key kept (AC18). */
-export const withProvider = (raw: string | null, provider: Provider) => {
-  const config = parseJson(raw);
-  return `${JSON.stringify({ ...(isObject(config) ? config : {}), provider }, null, 2)}\n`;
+/** config.json text with `provider` set and every other key kept (AC18); null when the existing file is malformed. */
+export const withProvider = (raw: string | null, provider: Provider): string | null => {
+  const config = raw === null ? {} : parseJson(raw);
+  if (!isObject(config)) return null; // rewriting would silently drop repo_clients and ticket_sources
+  return `${JSON.stringify({ ...config, provider }, null, 2)}\n`;
 };
