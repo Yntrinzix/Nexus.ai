@@ -108,12 +108,14 @@ describe('overlord command (AC71, AC72)', () => {
     '/Users/me/.nexus/sessions',
   );
 
-  it('AC71: opens exactly cd ~ && NEXUS_ROLE=overlord:<code> ~/.ai/harness/bin/overlord <prompt>', () => {
+  // The launcher ends with `--allowed-tools … "$@"`; without `--` that list swallowed the prompt and Overlord
+  // started with no message at all (seen live 2026-12-02: "Initial message: none")
+  it('AC71: opens exactly cd ~ && NEXUS_ROLE=overlord:<code> ~/.ai/harness/bin/overlord -- <prompt>', () => {
     expect(overlordCommand('hello', 'c0ffee1234')).toBe(
-      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord 'hello'",
+      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord -- 'hello'",
     );
     expect(overlordCommand(prompt, 'abcdef0123456789')).toBe(
-      `cd ~ && NEXUS_ROLE=overlord:abcdef0123456789 ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`,
+      `cd ~ && NEXUS_ROLE=overlord:abcdef0123456789 ~/.ai/harness/bin/overlord -- ${shellQuote(prompt)}`,
     );
   });
 
@@ -126,7 +128,7 @@ describe('overlord command (AC71, AC72)', () => {
   it('AC71: shell metacharacters in the paths stay one plain word', () => {
     const hostile = overlordPrompt("/tmp/it's $(id)/b.json", '/tmp/`id`; rm -rf x');
     const command = overlordCommand(hostile, 'c0ffee1234') ?? '';
-    const argument = command.slice(command.indexOf('bin/overlord ') + 'bin/overlord '.length);
+    const argument = command.slice(command.indexOf('bin/overlord -- ') + 'bin/overlord -- '.length);
     expect(execFileSync('/bin/sh', ['-c', `printf %s ${argument}`], { encoding: 'utf8' })).toBe(
       hostile,
     );

@@ -677,7 +677,7 @@ describe('activateOverlord (AC71)', () => {
     openCommand: vi.fn(async () => 'opened' as const),
     claimOverlordLaunch: vi.fn(async () => 'c0ffee1234'),
     overlordCommand: (code: string) =>
-      `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord 'p'`,
+      `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord -- 'p'`,
     ...over,
   });
 
@@ -685,7 +685,7 @@ describe('activateOverlord (AC71)', () => {
     const deps = base({ liveOverlord: () => undefined });
     expect(await createIpcHandlers(deps).activateOverlord()).toBe('opened');
     expect(deps.openCommand).toHaveBeenCalledWith(
-      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord 'p'",
+      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord -- 'p'",
     );
     expect(deps.focus).not.toHaveBeenCalled();
   });

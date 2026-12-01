@@ -96,5 +96,6 @@ const LAUNCH_CODE = /^[0-9a-f]{10,64}$/;
 
 export const overlordCommand = (prompt: string, code: string): string | null =>
   LAUNCH_CODE.test(code)
-    ? `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`
+    ? // `--` ends the launcher's --allowed-tools list, which would otherwise take the prompt as a tool rule
+      `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord -- ${shellQuote(prompt)}`
     : null;
