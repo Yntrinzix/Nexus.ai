@@ -13,6 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "hooks" / "status.py"
 FIXTURES = ROOT / "tests" / "fixtures"
+LAUNCH_VARS = {"NEXUS_PREVIOUS_SESSION", "NEXUS_LINK_KIND", "NEXUS_SESSION_TITLE"}
 
 spec = importlib.util.spec_from_file_location("status", SCRIPT)
 status = importlib.util.module_from_spec(spec)
@@ -25,7 +26,8 @@ class HookRun:
     def __init__(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
-        self.env = dict(os.environ, NEXUS_HOME=str(self.home), NEXUS_TAB_TITLE="0")
+        inherited = {k: v for k, v in os.environ.items() if k not in LAUNCH_VARS}  # a Nexus-launched shell sets these
+        self.env = dict(inherited, NEXUS_HOME=str(self.home), NEXUS_TAB_TITLE="0")
 
     def fire(self, agent, event, payload, stdin=None):
         data = stdin if stdin is not None else json.dumps(payload)
