@@ -138,7 +138,10 @@ def render_grouped(items):
 def sources_line(facts):
     parts = []
     for s in facts.get("sources", []):
-        parts.append("%s ✓" % s["name"] if s.get("ok") else "%s ✗ %s" % (s["name"], s.get("reason") or "failed"))
+        if not s.get("ok"):
+            parts.append("%s ✗ %s" % (s["name"], s.get("reason") or "failed"))
+        else:
+            parts.append("%s ⚠ %s" % (s["name"], s["reason"]) if s.get("reason") else "%s ✓" % s["name"])
     return "Sources: " + " · ".join(parts) if parts else "Sources: none"
 
 

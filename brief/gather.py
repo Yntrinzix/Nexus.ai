@@ -17,6 +17,8 @@ from pathlib import Path
 
 TICKET = re.compile(r"([A-Za-z][A-Za-z0-9]*-\d+)")  # same matching as ~/.ai/harness/hooks/handover.py
 FIELDS = ("title", "state", "next", "blocked_on", "updated")
+FIELD_MAX = 240  # progress.md fields can be paragraphs; the brief and the AI prompt only need the gist
+CLOSED = {"done", "cancelled", "canceled", "closed", "resolved", "rejected"}
 CMD_TIMEOUT = 20
 ADAPTERS = {}  # remote ticket systems, by `type`; v1 ships none (D1)
 
@@ -40,7 +42,9 @@ def run_source(name, fn, timeout_s, cfg=None):
 
     def work():
         try:
-            box["items"] = list(fn(cfg))
+            got = fn(cfg)
+            box["reason"] = "; ".join(getattr(got, "errors", None) or [])
+            box["items"] = list(got)
         except Exception as e:  # any failure is data for the brief, not a crash
             box["error"] = "%s: %s" % (type(e).__name__, e) if str(e) else type(e).__name__
 
@@ -53,7 +57,7 @@ def run_source(name, fn, timeout_s, cfg=None):
         return {"name": name, "ok": False, "reason": "timeout after %ss" % timeout_s, "items": [], "ms": ms}
     if "error" in box:
         return {"name": name, "ok": False, "reason": box["error"], "items": [], "ms": ms}
-    return {"name": name, "ok": True, "reason": "", "items": box["items"], "ms": ms}
+    return {"name": name, "ok": True, "reason": box.get("reason", ""), "items": box["items"], "ms": ms}
 
 
 def discover_repos(projects_dir):
@@ -61,12 +65,15 @@ def discover_repos(projects_dir):
     root = Path(projects_dir)
     if not root.is_dir():
         return []
-    repos = []
-    for d in sorted(root.iterdir()):
+    repos, seen = [], set()
+    # Real dirs before symlinks, so an alias (agent-board -> nexus) collapses into the repo it points at
+    for d in sorted(root.iterdir(), key=lambda p: (p.is_symlink(), p.name)):
         if d.name == "Worktrees" or not d.is_dir():
             continue
-        if (d / ".git").exists():
+        if (d / ".git").exists() and d.resolve() not in seen:
+            seen.add(d.resolve())
             repos.append({"name": d.name, "path": str(d), "worktree": False, "parent": None})
+    repos.sort(key=lambda r: r["name"])
     wt_root = root / "Worktrees"
     if wt_root.is_dir():
         for project in sorted(p for p in wt_root.iterdir() if p.is_dir()):
@@ -96,6 +103,16 @@ def frontmatter(text):
     return out
 
 
+def cap(value):
+    value = " ".join(value.split())
+    return value if len(value) <= FIELD_MAX else value[:FIELD_MAX - 1].rstrip() + "…"
+
+
+def is_closed(state):
+    words = state.lower().replace(":", " ").split()
+    return bool(words) and words[0] in CLOSED
+
+
 def source_progress(cfg):
     tickets = ai_home() / "Tickets"
     if not tickets.is_dir():
@@ -106,12 +123,22 @@ def source_progress(cfg):
             p = ticket / "progress.md"
             if p.is_file():
                 fm = frontmatter(p.read_text(errors="replace"))
-                items.append(dict({k: fm.get(k, "") for k in FIELDS}, source="progress", path=str(p)))
+                if is_closed(fm.get("state", "")):
+                    continue
+                items.append(dict({k: cap(fm.get(k, "")) for k in FIELDS}, source="progress", path=str(p)))
     return items
 
 
+class Partial(list):
+    """Items from a source that partly failed; `errors` become the source's reason while it stays ok."""
+
+    def __init__(self, items, errors):
+        super().__init__(items)
+        self.errors = errors
+
+
 def each_repo(cfg, fn, include_worktrees=True):
-    """Run fn per repo; a repo that fails is noted, and the source only fails when every repo did."""
+    """Run fn per repo. A failing repo is named in the reason; the source only fails when every repo did."""
     items, errors = [], []
     repos = [r for r in discover_repos(projects_home()) if include_worktrees or not r["worktree"]]
     for repo in repos:
@@ -123,7 +150,7 @@ def each_repo(cfg, fn, include_worktrees=True):
             errors.append("%s: %s" % (repo["name"], e))
     if errors and not items:
         raise RuntimeError("; ".join(errors))
-    return items
+    return Partial(items, errors)
 
 
 def repo_item(repo, source, **extra):
@@ -133,7 +160,7 @@ def repo_item(repo, source, **extra):
 def git_state(repo):
     rc, branch, err = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo["path"])
     if rc:
-        raise RuntimeError(err or "git failed")
+        raise RuntimeError("no commits yet" if "unknown revision" in err else (err.splitlines() or ["git failed"])[0])
     _, porcelain, _ = sh(["git", "status", "--porcelain"], repo["path"])
     rc, counts, _ = sh(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"], repo["path"])
     behind, ahead = (int(n) for n in counts.split()) if rc == 0 and len(counts.split()) == 2 else (None, None)

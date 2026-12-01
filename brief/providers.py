@@ -12,10 +12,11 @@ ASKING = re.compile(r"\b(proceed|confirm|want me to|shall i|should i)\b", re.I)
 
 
 def build_argv(provider, prompt):
+    # Slim flags cut the harness context each call carries (measured 2026-12-01: copilot 117k -> 33k input tokens)
     if provider == "cortex":
-        return ["cortex", "-p", prompt]
+        return ["cortex", "-p", prompt, "--no-mcp"]
     if provider == "copilot":
-        return ["copilot", "-p", prompt]
+        return ["copilot", "-p", prompt, "--no-custom-instructions", "--disable-builtin-mcps", "--available-tools", "--no-ask-user"]
     raise ValueError("no argv for provider %r" % provider)
 
 

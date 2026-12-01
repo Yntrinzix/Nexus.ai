@@ -129,12 +129,55 @@ class DiscoverRepos(Sandbox):
         self.assertIsNone(main["parent"])
         self.assertNotIn("Worktrees", {r["name"] for r in repos.values()})
 
-    # Risk: missing ~/Projects crashes discovery instead of yielding nothing
+    # Risk: a missing ~/Projects crashes discovery instead of yielding nothing
     def test_AC2b_missing_projects_dir_returns_empty(self):
         self.assertEqual(self.gather.discover_repos(self.projects / "nope"), [])
 
+    # Risk: a symlinked alias of a repo (agent-board -> nexus) is reported twice
+    def test_AC2b_symlinked_alias_is_not_a_second_repo(self):
+        make_repo(self.projects / "nexus")
+        (self.projects / "agent-board").symlink_to(self.projects / "nexus")
+        self.assertEqual([r["name"] for r in self.gather.discover_repos(self.projects)], ["nexus"])
+
 
 class Gather(Sandbox):
+    # Risk: a repo with no commits makes git fail, and the repo silently vanishes from the brief
+    def test_AC1_repo_failure_is_reported_not_dropped(self):
+        make_repo(self.projects / "nexus")
+        (self.projects / "empty").mkdir()
+        git(self.projects / "empty", "init", "-q")
+        facts = self.gather.gather(self.cfg())
+        src = next(s for s in facts["sources"] if s["name"] == "git")
+        self.assertTrue(src["ok"])
+        self.assertIn("empty", src["reason"])
+        names = {i["repo"] for i in src["items"]}
+        self.assertIn("nexus", names)
+
+    # Risk: closed tickets drown the open ones, and every brief is mostly noise
+    def test_AC2_closed_tickets_are_left_out(self):
+        closed = self.ai / "Tickets" / "Zespri" / "MCS27-1"
+        closed.mkdir()
+        (closed / "progress.md").write_text("---\nid: MCS27-1\nstate: done\nupdated: 2026-11-01\n---\n")
+        gone = self.ai / "Tickets" / "Zespri" / "MCS27-2"
+        gone.mkdir()
+        (gone / "progress.md").write_text("---\nid: MCS27-2\nstate: Cancelled\n---\n")
+        facts = self.gather.gather(self.cfg())
+        tickets = {i["ticket"] for s in facts["sources"] for i in s["items"]}
+        self.assertIn("MCS27-110", tickets)
+        self.assertNotIn("MCS27-1", tickets)
+        self.assertNotIn("MCS27-2", tickets)
+
+    # Risk: a paragraph-long progress field bloats the brief and the AI prompt (tokens)
+    def test_AC2_long_progress_fields_are_capped(self):
+        t = self.ai / "Tickets" / "Zespri" / "MCS27-3"
+        t.mkdir()
+        (t / "progress.md").write_text("---\nid: MCS27-3\nstate: %s\nnext: short\n---\n" % ("x" * 2000))
+        facts = self.gather.gather(self.cfg())
+        item = next(i for s in facts["sources"] for i in s["items"] if i.get("ticket") == "MCS27-3")
+        self.assertLessEqual(len(item["state"]), self.gather.FIELD_MAX)
+        self.assertTrue(item["state"].endswith("…"))
+        self.assertEqual(item["next"], "short")
+
     # Risk: a broken source (e.g. no gh on PATH) stops the others and the facts file
     def test_AC1_AC4_failing_source_isolated_and_facts_written(self):
         make_repo(self.projects / "nexus")
