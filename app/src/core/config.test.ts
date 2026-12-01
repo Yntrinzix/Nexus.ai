@@ -4,6 +4,11 @@ import { loadConfig } from './config';
 const MIN = 60_000;
 
 describe('loadConfig', () => {
+  it('AC15: the brief reads ~/.ai unless NEXUS_AI_HOME overrides it', () => {
+    expect(loadConfig({ HOME: '/Users/me' }).aiHome).toBe('/Users/me/.ai');
+    expect(loadConfig({ HOME: '/Users/me', NEXUS_AI_HOME: '/tmp/ai/ ' }).aiHome).toBe('/tmp/ai');
+  });
+
   // Risk: app with no env watches the wrong dir or reaps by default.
   it('AC35: defaults with no env', () => {
     const c = loadConfig({ HOME: '/Users/me' });

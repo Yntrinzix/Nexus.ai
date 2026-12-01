@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RowView } from '../core/board';
+import type { BriefPush } from '../core/brief';
 import type { DocLinkGroup } from '../core/docs';
 import type { NexusApi } from '../preload';
 import type {
@@ -15,6 +16,8 @@ import type {
   FocusReply,
   OpenDocReply,
   ParentReply,
+  RunBriefReply,
+  SetProviderReply,
   SettingsView,
 } from '../shared/ipc';
 import { App } from './App';
@@ -62,6 +65,7 @@ const board = (rows: RowView[], over: Partial<BoardPush> = {}): BoardPush => ({
 
 const setup = async () => {
   let listener: (push: BoardPush) => void = () => {};
+  let briefListener: (push: BriefPush) => void = () => {};
   let focusReply: FocusReply = 'ok';
   let closeReply: CloseReply = 'hidden';
   const api = {
@@ -95,6 +99,15 @@ const setup = async () => {
       ],
     ),
     openDoc: vi.fn(async (_id: string, _path: string): Promise<OpenDocReply> => 'opened'),
+    onBrief: vi.fn((cb: (push: BriefPush) => void) => {
+      briefListener = cb;
+      return () => {};
+    }),
+    getBrief: vi.fn(
+      async (): Promise<BriefPush> => ({ brief: null, state: 'stale', provider: null }),
+    ),
+    runBrief: vi.fn(async (): Promise<RunBriefReply> => 'started'),
+    setBriefProvider: vi.fn(async (_value: string): Promise<SetProviderReply> => 'saved'),
   } satisfies NexusApi;
   await act(async () => {
     render(<App api={api} />);
@@ -102,6 +115,7 @@ const setup = async () => {
   return {
     api,
     send: (push: BoardPush) => act(() => listener(push)),
+    sendBrief: (push: BriefPush) => act(() => briefListener(push)),
     replyWith: (reply: FocusReply) => {
       focusReply = reply;
     },
@@ -740,5 +754,21 @@ describe('renderer', () => {
     expect(document.title).toBe('(1) Nexus');
     await send(board([]));
     expect(document.title).toBe('Nexus');
+  });
+
+  it('AC15: the Brief card is pinned above the session cards and follows pushes', async () => {
+    const { api, send, sendBrief } = await setup();
+    expect(api.getBrief).toHaveBeenCalled();
+    await send(board([row('a')]));
+    const brief = document.querySelector<HTMLElement>('.brief-card');
+    expect(brief).not.toBeNull();
+    expect(
+      (brief as HTMLElement).compareDocumentPosition(card('a') as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await sendBrief({ brief: null, state: 'missing', provider: null });
+    expect(brief?.dataset.state).toBe('missing');
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    expect(api.runBrief).toHaveBeenCalled();
   });
 });

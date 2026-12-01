@@ -1,4 +1,5 @@
 import { type DismissKey, dismissKey, type RowView } from '../core/board';
+import { type BriefPush, isProvider, type Provider } from '../core/brief';
 import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
@@ -20,6 +21,10 @@ export const CH = {
   branch: 'session:branch',
   docs: 'session:docs',
   openDoc: 'session:open-doc',
+  brief: 'brief:update',
+  getBrief: 'brief:get',
+  runBrief: 'brief:run-now',
+  setBriefProvider: 'brief:set-provider',
 } as const;
 
 export const AUTOMATION_SETTINGS_URL =
@@ -66,6 +71,12 @@ export type ContinueReply = 'opened' | 'replaced' | 'denied' | 'error' | 'invali
 export type BranchReply = 'opened' | 'denied' | 'error' | 'invalid';
 
 export type OpenDocReply = 'opened' | 'not-listed' | 'missing' | 'no-vscode' | 'error' | 'invalid';
+
+/** `not-installed`: launchd doesn't know `ai.nexus.brief` (run `install.py --brief`). */
+export type RunBriefReply = 'started' | 'not-installed' | 'error';
+
+/** `invalid`: not one of none/cortex/copilot, so config.json was left alone (AC18). */
+export type SetProviderReply = 'saved' | 'invalid' | 'error';
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
 export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
@@ -158,6 +169,11 @@ export interface IpcDeps {
   rename?: (id: string, title: string) => void;
   /** The ledger's parent of a session, with where it ran. */
   parentOf?: (id: string) => (ParentInfo & { id: string }) | undefined;
+  /** The latest brief as main read it. */
+  readBrief?: () => Promise<BriefPush>;
+  /** `launchctl kickstart` on the brief job; nothing else (AC17). */
+  runBrief?: () => Promise<RunBriefReply>;
+  setProvider?: (provider: Provider) => Promise<Exclude<SetProviderReply, 'invalid'>>;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -260,6 +276,11 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
     deps.rename(record.sessionId, clean);
     return true;
   },
+  getBrief: async (): Promise<BriefPush> =>
+    deps.readBrief ? deps.readBrief() : { brief: null, state: 'missing', provider: null },
+  runBrief: async (): Promise<RunBriefReply> => (deps.runBrief ? deps.runBrief() : 'error'),
+  setBriefProvider: async (value: unknown): Promise<SetProviderReply> =>
+    isProvider(value) && deps.setProvider ? deps.setProvider(value) : 'invalid',
   getSettings: (): SettingsView => deps.settings(),
   setSetting: (key: unknown, value: unknown): boolean => {
     if (!isSettingKey(key) || typeof value !== 'boolean') return false;

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { BriefPush } from './core/brief';
 import type { DocLinkGroup } from './core/docs';
 import {
   type BoardPush,
@@ -9,6 +10,8 @@ import {
   type FocusReply,
   type OpenDocReply,
   type ParentReply,
+  type RunBriefReply,
+  type SetProviderReply,
   type SettingKey,
   type SettingsView,
 } from './shared/ipc';
@@ -41,6 +44,19 @@ const api = {
     ipcRenderer.invoke(CH.rename, id, title),
   /** Jump to the parent's tab, or reopen it if it's closed. */
   openParent: (id: string): Promise<ParentReply> => ipcRenderer.invoke(CH.openParent, id),
+  /** Subscribes to Morning Brief pushes. Returns an unsubscribe function. */
+  onBrief: (callback: (push: BriefPush) => void) => {
+    const listener = (_event: unknown, push: BriefPush) => callback(push);
+    ipcRenderer.on(CH.brief, listener);
+    return () => {
+      ipcRenderer.removeListener(CH.brief, listener);
+    };
+  },
+  getBrief: (): Promise<BriefPush> => ipcRenderer.invoke(CH.getBrief),
+  /** Kicks the launchd brief job; main runs nothing else. */
+  runBrief: (): Promise<RunBriefReply> => ipcRenderer.invoke(CH.runBrief),
+  setBriefProvider: (provider: string): Promise<SetProviderReply> =>
+    ipcRenderer.invoke(CH.setBriefProvider, provider),
   getSettings: (): Promise<SettingsView> => ipcRenderer.invoke(CH.getSettings),
   setSetting: (key: SettingKey, value: boolean): Promise<boolean> =>
     ipcRenderer.invoke(CH.setSetting, key, value),

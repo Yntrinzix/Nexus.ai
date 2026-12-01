@@ -4,6 +4,8 @@ export type TerminalKind = (typeof TERMINALS)[number];
 export interface Config {
   home: string;
   sessionsDir: string;
+  /** Where `brief/run.py` writes `Briefs/` (AC15). */
+  aiHome: string;
   terminal: TerminalKind;
   staleMs: number;
   reap: boolean;
@@ -12,6 +14,7 @@ export interface Config {
 
 export interface ConfigEnv {
   NEXUS_HOME?: string | undefined;
+  NEXUS_AI_HOME?: string | undefined;
   NEXUS_TERMINAL?: string | undefined;
   NEXUS_STALE_MIN?: string | undefined;
   NEXUS_REAP?: string | undefined;
@@ -43,6 +46,7 @@ export const loadConfig = (env: ConfigEnv): Config => {
   return {
     home,
     sessionsDir: `${home}/sessions`,
+    aiHome: trimTrailingSlash(env.NEXUS_AI_HOME?.trim() || `${env.HOME ?? ''}/.ai`),
     terminal: terminalKnown ? rawTerminal : 'terminal-app',
     staleMs: parseStaleMinutes(env.NEXUS_STALE_MIN) * MINUTE_MS,
     // On by default since probe P1 passed; only an explicit off value turns reaping off.

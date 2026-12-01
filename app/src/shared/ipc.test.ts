@@ -547,3 +547,43 @@ describe('listDocs / openDoc', () => {
     expect(openDoc).toHaveBeenCalledWith('a', '/p.md');
   });
 });
+
+describe('brief handlers', () => {
+  const deps: IpcDeps = {
+    record: () => undefined,
+    focus: vi.fn(async () => 'ok' as const),
+    dismiss: vi.fn(),
+    settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+    setSetting: vi.fn(),
+  };
+  it('AC15: getBrief returns what main read, or nothing without a reader', async () => {
+    const push = { brief: null, state: 'missing' as const, provider: null };
+    expect(await createIpcHandlers({ ...deps, readBrief: async () => push }).getBrief()).toBe(push);
+    expect(await createIpcHandlers(deps).getBrief()).toEqual(push);
+  });
+
+  it('AC17: runBrief takes no arguments from the renderer and reports the kickstart result', async () => {
+    const runBrief = vi.fn(async () => 'not-installed' as const);
+    expect(await createIpcHandlers({ ...deps, runBrief }).runBrief()).toBe('not-installed');
+    expect(runBrief).toHaveBeenCalledWith();
+    expect(await createIpcHandlers(deps).runBrief()).toBe('error');
+  });
+
+  it.each(['openai', '', 'CORTEX', 1, null, undefined, {}, ['none']])(
+    'AC18: setBriefProvider(%j) → invalid, nothing written',
+    async (value) => {
+      const setProvider = vi.fn(async () => 'saved' as const);
+      const h = createIpcHandlers({ ...deps, setProvider });
+      expect(await h.setBriefProvider(value)).toBe('invalid');
+      expect(setProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it('AC18: setBriefProvider passes a known provider through', async () => {
+    const setProvider = vi.fn(async () => 'saved' as const);
+    const h = createIpcHandlers({ ...deps, setProvider });
+    expect(await h.setBriefProvider('copilot')).toBe('saved');
+    expect(setProvider).toHaveBeenCalledWith('copilot');
+    expect(await createIpcHandlers(deps).setBriefProvider('none')).toBe('invalid');
+  });
+});

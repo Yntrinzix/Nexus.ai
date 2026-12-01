@@ -21,6 +21,7 @@ import {
   shell,
   Tray,
 } from 'electron';
+import { createBriefWatcher, defaultLaunchctl, readBrief, runNow, setProvider } from './brief';
 import { type DismissKey, derive, effectiveState, expireDismissals } from './core/board';
 import { loadConfig } from './core/config';
 import { mergeRecords } from './core/discover';
@@ -105,6 +106,11 @@ let resumeScan = false;
 let timers: NodeJS.Timeout[] = [];
 let flushBounds = () => {};
 let stopWatcher = () => {};
+let stopBrief = () => {};
+const briefWatcher = createBriefWatcher({
+  aiHome: config.aiHome,
+  onUpdate: (push) => win?.webContents.send(CH.brief, push),
+});
 /** Liveness sweep + process scan now, instead of waiting up to 30 s. */
 let rescan = () => {};
 
@@ -485,6 +491,18 @@ const handlers = createIpcHandlers({
     rescan();
     return result;
   },
+  readBrief: () => readBrief(config.aiHome, new Date()),
+  runBrief: async () => {
+    const result = await runNow(process.getuid?.() ?? 0, defaultLaunchctl);
+    log('brief.run-now', { result });
+    return result;
+  },
+  setProvider: async (provider) => {
+    const result = await setProvider(config.aiHome, provider);
+    log('brief.set-provider', { provider, result });
+    void briefWatcher.poll();
+    return result === 'invalid' ? 'error' : result;
+  },
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -525,6 +543,13 @@ const registerIpc = () => {
   ipcMain.handle(CH.getSettings, (event) => (trusted(event) ? handlers.getSettings() : null));
   ipcMain.handle(CH.setSetting, (event, key: unknown, value: unknown) =>
     trusted(event) ? handlers.setSetting(key, value) : false,
+  );
+  ipcMain.handle(CH.getBrief, (event) =>
+    trusted(event) ? handlers.getBrief() : { brief: null, state: 'missing', provider: null },
+  );
+  ipcMain.handle(CH.runBrief, (event) => (trusted(event) ? handlers.runBrief() : 'error'));
+  ipcMain.handle(CH.setBriefProvider, (event, value: unknown) =>
+    trusted(event) ? handlers.setBriefProvider(value) : 'invalid',
   );
   ipcMain.handle(CH.copyResume, (event, id: unknown) =>
     trusted(event) ? handlers.copyResume(id) : '',
@@ -627,6 +652,8 @@ const start = () => {
   const watcher = createWatcher({ dir: config.sessionsDir, reap: config.reap, onUpdate });
   watcher.start();
   stopWatcher = watcher.stop;
+  briefWatcher.start();
+  stopBrief = briefWatcher.stop;
 
   // Sessions started before the hooks were installed only show up as processes.
   const discovery = createDiscovery();
@@ -675,6 +702,7 @@ const start = () => {
 const shutdown = () => {
   flushBounds();
   stopWatcher();
+  stopBrief();
   for (const timer of timers) clearInterval(timer);
   timers = [];
   for (const id of [...notifications.keys()]) closeNotification(id, 'shutdown');

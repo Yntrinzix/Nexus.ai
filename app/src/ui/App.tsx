@@ -1,5 +1,6 @@
 import { ArrowDownUp, Pin, Radar, ScanEye, Search, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { BriefPush } from '../core/brief';
 import type { NexusApi } from '../preload';
 import type {
   BranchReply,
@@ -40,6 +41,7 @@ import {
   receive,
   setHover,
 } from './board-state';
+import { BriefCard } from './brief-card';
 import { Button } from './components/ui/button';
 import { Skeleton } from './components/ui/skeleton';
 import { Toggle } from './components/ui/toggle';
@@ -130,6 +132,7 @@ const CLOSE_TOAST: Partial<Record<CloseReply, string>> = {
 export function App({ api }: { api: NexusApi }) {
   const [state, dispatch] = useReducer(reducer, initialBoard);
   const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [brief, setBrief] = useState<BriefPush | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const [query, setQuery] = useState('');
   const { toast, show } = useToast();
@@ -147,6 +150,11 @@ export function App({ api }: { api: NexusApi }) {
       dispatch({ type: 'push', push });
       setSettings(push.settings);
     });
+  }, [api]);
+
+  useEffect(() => {
+    void api.getBrief().then(setBrief);
+    return api.onBrief(setBrief);
   }, [api]);
 
   // mouseleave never fires if the window loses focus or hides with the pointer over the cards.
@@ -310,6 +318,8 @@ export function App({ api }: { api: NexusApi }) {
               )}
             </div>
           )}
+
+          <BriefCard push={brief} onRunNow={api.runBrief} onSetProvider={api.setBriefProvider} />
 
           <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
