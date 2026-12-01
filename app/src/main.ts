@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -67,6 +68,8 @@ import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/
 import { AGENT_NAME } from './view';
 import { createWatcher, type WatcherUpdate } from './watcher';
 
+/** A launch whose hook hasn't claimed its code within this long is treated as failed (AC71). */
+const OVERLORD_LAUNCH_PENDING_MS = 30_000;
 const DUE_TICK_MS = 500;
 // Often enough that "thinking 12s" counts visibly; a push is a few KB.
 const AGE_TICK_MS = 5_000;
@@ -531,12 +534,25 @@ const handlers = createIpcHandlers({
     const id = snapshot().overlord?.id;
     return id === undefined ? undefined : records.get(id);
   },
-  overlordCommand: () =>
+  claimOverlordLaunch: async () => {
+    // The hook reads $NEXUS_HOME/overlord.launch and deletes it once claimed (hooks/status.py overlord_launch)
+    const file = path.join(path.dirname(config.sessionsDir), 'overlord.launch');
+    const age = await stat(file).then(
+      (s) => Date.now() - s.mtimeMs,
+      () => Number.POSITIVE_INFINITY,
+    );
+    if (age < OVERLORD_LAUNCH_PENDING_MS) return null;
+    const code = randomBytes(8).toString('hex');
+    await writeFile(file, code, { mode: 0o600 });
+    return code;
+  },
+  overlordCommand: (code) =>
     overlordCommand(
       overlordPrompt(
         path.join(config.aiHome, 'Briefs', `${localDate(new Date())}.brief.json`),
         config.sessionsDir,
       ),
+      code,
     ),
 });
 

@@ -675,7 +675,9 @@ describe('activateOverlord (AC71)', () => {
     settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
     setSetting: vi.fn(),
     openCommand: vi.fn(async () => 'opened' as const),
-    overlordCommand: () => "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'p'",
+    claimOverlordLaunch: vi.fn(async () => 'c0ffee1234'),
+    overlordCommand: (code: string) =>
+      `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord 'p'`,
     ...over,
   });
 
@@ -683,7 +685,7 @@ describe('activateOverlord (AC71)', () => {
     const deps = base({ liveOverlord: () => undefined });
     expect(await createIpcHandlers(deps).activateOverlord()).toBe('opened');
     expect(deps.openCommand).toHaveBeenCalledWith(
-      "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'p'",
+      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord 'p'",
     );
     expect(deps.focus).not.toHaveBeenCalled();
   });
@@ -700,13 +702,33 @@ describe('activateOverlord (AC71)', () => {
     expect(deps.openCommand).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['not-found', 'error'],
-    ['denied', 'denied'],
-  ] as const)('AC71: focus %s → %s, never a second Overlord', async (result, reply) => {
-    const deps = base({ liveOverlord: () => live, focus: vi.fn(async () => result) });
-    expect(await createIpcHandlers(deps).activateOverlord()).toBe(reply);
+  it('AC71: Terminal refusing the focus is reported, and nothing new starts', async () => {
+    const deps = base({ liveOverlord: () => live, focus: vi.fn(async () => 'denied' as const) });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('denied');
     expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  // QA-002: a record that looks live but can't be focused (the terminal is gone) must not block Activate forever
+  it('AC71: a live-looking Overlord that cannot be focused gets a fresh launch', async () => {
+    const deps = base({ liveOverlord: () => live, focus: vi.fn(async () => 'not-found' as const) });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('opened');
+    expect(deps.openCommand).toHaveBeenCalledTimes(1);
+  });
+
+  // QA-002: a second click before the first Overlord's hook has run must not open another one
+  it('AC71: a launch already in progress opens nothing', async () => {
+    const deps = base({
+      liveOverlord: () => undefined,
+      claimOverlordLaunch: vi.fn(async () => null),
+    });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('pending');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC71: a record without a tty is not reused', async () => {
+    const deps = base({ liveOverlord: () => ({ ...live, tty: '' }) });
+    expect(await createIpcHandlers(deps).activateOverlord()).toBe('opened');
+    expect(deps.focus).not.toHaveBeenCalled();
   });
 
   it('AC71: without an opener nothing runs', async () => {

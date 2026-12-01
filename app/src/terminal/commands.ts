@@ -91,5 +91,10 @@ export const overlordPrompt = (briefJsonPath: string, sessionsDir: string) =>
   ].join(' ');
 
 /** `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord <prompt>` (AC71). */
-export const overlordCommand = (prompt: string) =>
-  `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`;
+/** The one-time code ties the role to this launch only; children that inherit NEXUS_ROLE stay ordinary (AC69). */
+const LAUNCH_CODE = /^[0-9a-f]{10,64}$/;
+
+export const overlordCommand = (prompt: string, code: string): string | null =>
+  LAUNCH_CODE.test(code)
+    ? `cd ~ && NEXUS_ROLE=overlord:${code} ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`
+    : null;

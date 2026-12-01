@@ -18,6 +18,7 @@ interface Props {
 const ACTIVATE_NOTE: Record<OverlordReply, string> = {
   focused: '',
   opened: 'Overlord started',
+  pending: 'Overlord is still starting',
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t start Overlord',
 };

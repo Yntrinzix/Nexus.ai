@@ -108,18 +108,24 @@ describe('overlord command (AC71, AC72)', () => {
     '/Users/me/.nexus/sessions',
   );
 
-  it('AC71: opens exactly cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord <prompt>', () => {
-    expect(overlordCommand('hello')).toBe(
-      "cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord 'hello'",
+  it('AC71: opens exactly cd ~ && NEXUS_ROLE=overlord:<code> ~/.ai/harness/bin/overlord <prompt>', () => {
+    expect(overlordCommand('hello', 'c0ffee1234')).toBe(
+      "cd ~ && NEXUS_ROLE=overlord:c0ffee1234 ~/.ai/harness/bin/overlord 'hello'",
     );
-    expect(overlordCommand(prompt)).toBe(
-      `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`,
+    expect(overlordCommand(prompt, 'abcdef0123456789')).toBe(
+      `cd ~ && NEXUS_ROLE=overlord:abcdef0123456789 ~/.ai/harness/bin/overlord ${shellQuote(prompt)}`,
     );
+  });
+
+  it('AC71: a launch code that is not plain hex is refused', () => {
+    for (const code of ['', 'xyz', 'c0ffee; rm -rf ~', 'C0FFEE1234', 'abc']) {
+      expect(overlordCommand('p', code)).toBeNull();
+    }
   });
 
   it('AC71: shell metacharacters in the paths stay one plain word', () => {
     const hostile = overlordPrompt("/tmp/it's $(id)/b.json", '/tmp/`id`; rm -rf x');
-    const command = overlordCommand(hostile);
+    const command = overlordCommand(hostile, 'c0ffee1234') ?? '';
     const argument = command.slice(command.indexOf('bin/overlord ') + 'bin/overlord '.length);
     expect(execFileSync('/bin/sh', ['-c', `printf %s ${argument}`], { encoding: 'utf8' })).toBe(
       hostile,

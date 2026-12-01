@@ -100,7 +100,8 @@ export type DeferReply = 'saved' | 'invalid' | 'error';
 export type OpenUrlReply = 'opened' | 'invalid' | 'error';
 
 /** `focused`: the live Overlord's tab. `opened`: a new Overlord terminal (AC71). */
-export type OverlordReply = 'focused' | 'opened' | 'denied' | 'error';
+/** `pending`: a launch is already under way (its hook hasn't recorded the session yet). */
+export type OverlordReply = 'focused' | 'opened' | 'pending' | 'denied' | 'error';
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
 export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
@@ -205,8 +206,10 @@ export interface IpcDeps {
   openExternal?: (url: string) => Promise<void>;
   /** The live Overlord session, if any (AC70). */
   liveOverlord?: () => SessionRecord | undefined;
-  /** The full Overlord launch command; main builds it from its own paths (AC71, AC72). */
-  overlordCommand?: () => string;
+  /** Writes a one-time launch code, or null while a recent launch is still pending (AC71). */
+  claimOverlordLaunch?: () => Promise<string | null>;
+  /** The full Overlord launch command for a code; main builds it from its own paths (AC71, AC72). */
+  overlordCommand?: (code: string) => string | null;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -330,16 +333,22 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
       return 'error';
     }
   },
-  /** Focuses the live Overlord, else starts one; never a second while one is live (AC71). */
+  /**
+   * Focuses the live Overlord, else starts one (AC71). A record whose terminal is gone gets a fresh launch rather
+   * than blocking Activate; a launch still waiting for its hook blocks a second one.
+   */
   activateOverlord: async (): Promise<OverlordReply> => {
     const live = deps.liveOverlord?.();
     if (live?.tty) {
       const result = await deps.focus(live.tty);
       if (result === 'ok') return 'focused';
-      return result === 'denied' ? 'denied' : 'error';
+      if (result === 'denied') return 'denied';
     }
-    if (!deps.openCommand || !deps.overlordCommand) return 'error';
-    return deps.openCommand(deps.overlordCommand());
+    if (!deps.openCommand || !deps.overlordCommand || !deps.claimOverlordLaunch) return 'error';
+    const code = await deps.claimOverlordLaunch();
+    if (code === null) return 'pending';
+    const command = deps.overlordCommand(code);
+    return command === null ? 'error' : deps.openCommand(command);
   },
   getSettings: (): SettingsView => deps.settings(),
   setSetting: (key: unknown, value: unknown): boolean => {

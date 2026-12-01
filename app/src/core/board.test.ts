@@ -459,6 +459,7 @@ describe('Overlord (AC70)', () => {
       settings({ goneIds: new Set(['dead']) }),
     );
     expect(snap.overlord?.id).toBe('new');
-    expect(snap.rows).toEqual([]);
+    // QA-002: a second live Overlord stays visible as a normal row rather than vanishing
+    expect(ids(snap.rows)).toEqual(['old']);
   });
 });

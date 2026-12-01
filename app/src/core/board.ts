@@ -278,8 +278,13 @@ export const derive = (
       null,
     );
   return {
+    // The pinned one and dead ones leave the grid; any other live Overlord stays visible as a normal row
     rows: sortRows(
-      visible.filter((record) => record.role !== 'overlord'),
+      visible.filter(
+        (record) =>
+          record.role !== 'overlord' ||
+          (record.sessionId !== overlord?.sessionId && liveIds.has(record.sessionId)),
+      ),
       now,
       settings,
     ),
