@@ -307,25 +307,32 @@ export function BriefCard({ push, onRunNow, onSetProvider, onDefer, onUndefer, o
             className={cn('size-4 shrink-0 transition-transform', !open && '-rotate-90')}
           />
           <Newspaper className="size-4 shrink-0 text-primary" />
-          <span className="font-heading font-semibold">Morning brief</span>
+          <span className="shrink-0 whitespace-nowrap font-heading font-semibold">
+            Morning brief
+          </span>
           <span className="truncate text-xs text-muted-foreground tabular-nums">
             {[generated, brief?.provider].filter(Boolean).join(' · ')}
           </span>
         </button>
-        {failing.map((source) => (
-          <Tooltip key={source.name}>
-            <TooltipTrigger asChild>
-              <span
-                // biome-ignore lint/a11y/noNoninteractiveTabindex: focus opens the reason tooltip
-                tabIndex={0}
-                className="source-chip inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
-              >
-                {source.name}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{source.reason}</TooltipContent>
-          </Tooltip>
-        ))}
+        {/* Own row, so warnings never squeeze the title or the controls */}
+        {failing.length > 0 && (
+          <div className="order-last flex w-full flex-wrap gap-1.5 pl-12">
+            {failing.map((source) => (
+              <Tooltip key={source.name}>
+                <TooltipTrigger asChild>
+                  <span
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: focus opens the reason tooltip
+                    tabIndex={0}
+                    className="source-chip inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
+                  >
+                    {source.name}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{source.reason}</TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+        )}
         <select
           aria-label="Brief provider"
           value={push?.provider ?? 'none'}
