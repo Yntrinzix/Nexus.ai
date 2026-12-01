@@ -105,7 +105,7 @@ class RunSource(Sandbox):
 
 class DiscoverRepos(Sandbox):
     # Risk: a repo added after install is silently left out of the brief (D3)
-    def test_AC2b_finds_direct_git_children_and_picks_up_new_ones(self):
+    def test_AC2_finds_direct_git_children_and_picks_up_new_ones(self):
         make_repo(self.projects / "nexus")
         (self.projects / "notes").mkdir()  # not a git repo
         names = {r["name"] for r in self.gather.discover_repos(self.projects)}
@@ -115,7 +115,7 @@ class DiscoverRepos(Sandbox):
         self.assertEqual(names, {"nexus", "qriousgpt"})
 
     # Risk: worktrees are missed or mis-tagged, so their client attribution breaks
-    def test_AC2b_worktrees_tagged_with_parent(self):
+    def test_AC2_worktrees_tagged_with_parent(self):
         make_repo(self.projects / "zespri-mcs-api")
         wt = self.projects / "Worktrees" / "zespri-mcs-api" / "feat-x"
         wt.parent.mkdir(parents=True)
@@ -130,11 +130,11 @@ class DiscoverRepos(Sandbox):
         self.assertNotIn("Worktrees", {r["name"] for r in repos.values()})
 
     # Risk: a missing ~/Projects crashes discovery instead of yielding nothing
-    def test_AC2b_missing_projects_dir_returns_empty(self):
+    def test_AC2_missing_projects_dir_returns_empty(self):
         self.assertEqual(self.gather.discover_repos(self.projects / "nope"), [])
 
     # Risk: a symlinked alias of a repo (agent-board -> nexus) is reported twice
-    def test_AC2b_symlinked_alias_is_not_a_second_repo(self):
+    def test_AC2_symlinked_alias_is_not_a_second_repo(self):
         make_repo(self.projects / "nexus")
         (self.projects / "agent-board").symlink_to(self.projects / "nexus")
         self.assertEqual([r["name"] for r in self.gather.discover_repos(self.projects)], ["nexus"])
