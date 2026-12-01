@@ -24,19 +24,28 @@ TIMEOUT = 15
 
 
 def keychain(service):
-    """(email, token) from the login Keychain, or None when the item doesn't exist."""
-    meta = subprocess.run(["security", "find-generic-password", "-s", service], capture_output=True, text=True, timeout=10)
-    if meta.returncode:
+    """(email, token) from the login Keychain, or None when the item doesn't exist or has no secret."""
+    try:
+        meta = subprocess.run(["security", "find-generic-password", "-s", service], capture_output=True, text=True, timeout=10)
+        if meta.returncode:
+            return None
+        m = re.search(r'"acct"<blob>="([^"]*)"', meta.stdout)
+        secret = subprocess.run(["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        # Under launchd a locked Keychain, or an item that doesn't trust /usr/bin/security, waits on a GUI prompt
+        raise RuntimeError("Keychain didn't answer (locked, or %r needs `-T /usr/bin/security`)" % service) from None
+    token = secret.stdout.strip()
+    if secret.returncode or not m or not token:
         return None
-    m = re.search(r'"acct"<blob>="([^"]*)"', meta.stdout)
-    secret = subprocess.run(["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True, timeout=10)
-    if secret.returncode or not m:
-        return None
-    return m.group(1), secret.stdout.strip()
+    return m.group(1), token
 
 
 def http(method, url, headers, timeout):
+    headers = dict(headers)
+    auth = headers.pop("Authorization", None)
     req = urllib.request.Request(url, headers=headers, method=method)
+    if auth:
+        req.add_unredirected_header("Authorization", auth)  # a redirect must never carry the login elsewhere
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -59,12 +68,20 @@ def fetch(entry, note_keys, http=http, keychain=keychain):
         raise RuntimeError("no credential: add Keychain item %r" % entry.get("credential"))
     email, token = login
     auth = base64.b64encode(("%s:%s" % (email, token)).encode()).decode()
-    query = urllib.parse.urlencode({"jql": jql(note_keys), "fields": "summary,status,updated", "maxResults": "100"})
-    url = "https://%s/rest/api/3/search/jql?%s" % (site, query)
-    try:
-        status, body = http("GET", url, {"Authorization": "Basic " + auth, "Accept": "application/json"}, TIMEOUT)
-    except Exception as e:
-        raise RuntimeError(procs.redact(str(e).replace(token, "[redacted]")) or type(e).__name__) from None
+    headers = {"Authorization": "Basic " + auth, "Accept": "application/json"}
+
+    def get(keys):
+        query = urllib.parse.urlencode({"jql": jql(keys), "fields": "summary,status,updated", "maxResults": "100"})
+        try:
+            return http("GET", "https://%s/rest/api/3/search/jql?%s" % (site, query), headers, TIMEOUT)
+        except Exception as e:
+            raise RuntimeError(procs.redact(str(e).replace(token, "[redacted]")) or type(e).__name__) from None
+
+    warnings = []
+    status, body = get(note_keys)
+    if status == 400 and note_keys:  # a deleted or moved key fails the whole key in (); keep my assigned tickets
+        warnings.append("some note keys are unknown in Jira; showing assigned tickets only")
+        status, body = get([])
     if status in (401, 403):
         raise RuntimeError("Jira login rejected (HTTP %s): renew the API token" % status)
     if status != 200:
@@ -79,4 +96,12 @@ def fetch(entry, note_keys, http=http, keychain=keychain):
                           "jira_status": st.get("name", ""), "jira_category": (st.get("statusCategory") or {}).get("key", ""),
                           "summary": procs.redact(f.get("summary") or "")[:200], "updated": (f.get("updated") or "")[:10],
                           "url": "https://%s/browse/%s" % (site, key)})
-    return items
+    return Items(items, warnings)
+
+
+class Items(list):
+    """Issues plus warnings; gather turns the warnings into the source's reason."""
+
+    def __init__(self, items, errors):
+        super().__init__(items)
+        self.errors = errors

@@ -174,8 +174,8 @@ def age_days(ts):
     return max(0, (now() - datetime.datetime.fromtimestamp(ts)).days)
 
 
-def last_change(path, porcelain):
-    """Age in days of the newest uncommitted edit, so a repo touched yesterday isn't nagged about (AC51)."""
+def newest_change(path, porcelain):
+    """mtime of the newest uncommitted edit, or None."""
     newest = None
     for line in porcelain.splitlines():
         name = line[3:].split(" -> ")[-1].strip().strip('"')
@@ -184,7 +184,7 @@ def last_change(path, porcelain):
         except OSError:
             continue  # deleted files have no mtime
         newest = m if newest is None else max(newest, m)
-    return age_days(newest) if newest is not None else 0
+    return newest
 
 
 def git_state(repo):
@@ -196,9 +196,11 @@ def git_state(repo):
     behind, ahead = (int(n) for n in counts.split()) if rc == 0 and len(counts.split()) == 2 else (None, None)
     _, head, _ = sh(["git", "rev-parse", "--short", "HEAD"], repo["path"])
     rc, stamp, _ = sh(["git", "log", "-1", "--format=%ct"], repo["path"])
+    changed = newest_change(repo["path"], porcelain) if porcelain else None
     return repo_item(repo, "git", branch=branch, dirty=bool(porcelain), ahead=ahead, behind=behind, head=head,
                      last_commit_days=age_days(int(stamp)) if rc == 0 and stamp.isdigit() else None,
-                     last_change_days=last_change(repo["path"], porcelain) if porcelain else None)
+                     last_change_days=(age_days(changed) if changed is not None else 0) if porcelain else None,
+                     last_change_ts=int(changed) if changed is not None else None)
 
 
 def verify_state(repo):
@@ -225,7 +227,9 @@ def pr_state(repo):
 
 def jira_source(entry):
     def fn(cfg):
-        keys = [i["path"].split(os.sep)[-2] for i in source_progress(cfg)]  # open tickets in my notes
+        # Only this client's open notes: another client's key makes the whole JQL fail with 400
+        keys = [i["path"].split(os.sep)[-2] for i in source_progress(cfg)
+                if i["path"].split(os.sep)[-3] == entry.get("client")]
         return jira.fetch(entry, keys)
     return fn
 
@@ -246,9 +250,15 @@ def jira_sync(clients):
         if not orch.exists():
             raise RuntimeError("orch not found at %s" % orch)
         errors, done = [], []
-        for client in clients:
+        # Inside the source budget, so no orch is still rewriting notes once later sources read them
+        deadline = time.monotonic() + (cfg or {}).get("timeout_s", 30) * 0.8
+        for n, client in enumerate(clients):
+            left = deadline - time.monotonic()
+            if left <= 0.5:
+                errors.append("out of time: skipped %s" % ", ".join(clients[n:]))
+                break
             try:
-                rc, out, err = procs.run([str(orch), "sync-jira", "--client", client], str(ai_home()), SYNC_TIMEOUT)
+                rc, out, err = procs.run([str(orch), "sync-jira", "--client", client], str(ai_home()), min(SYNC_TIMEOUT, left))
             except subprocess.TimeoutExpired:
                 errors.append("%s: timed out after %ss" % (client, SYNC_TIMEOUT))
                 continue

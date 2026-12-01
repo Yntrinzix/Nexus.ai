@@ -395,5 +395,116 @@ class JiraSync(Sandbox):
         self.assertNotIn("jira sync", names)
 
 
+class QAFixes(Sandbox):
+    """Round 2 QA: QA-002..QA-010."""
+
+    # QA-002: another client's key (or a deleted one) in key in () makes Jira answer 400 and the source dies
+    def test_AC56_only_this_clients_note_keys_are_queried(self):
+        gather = load("gather")
+        for client, key in (("Zespri", "MCS27-61"), ("QriousLabs", "QGPT-7")):
+            d = self.ai / "Tickets" / client / key
+            d.mkdir(parents=True)
+            (d / "progress.md").write_text("---\nstate: in-review\n---\n")
+        seen = []
+        with mock.patch.object(gather.jira, "fetch", side_effect=lambda entry, keys: seen.append(sorted(keys)) or []):
+            gather.jira_source({"client": "Zespri", "type": "jira"})({})
+        self.assertEqual(seen, [["MCS27-61"]])
+
+    def test_AC59_http_400_retries_with_assigned_only_and_says_so(self):
+        jira = load("jira")
+        calls = []
+
+        def http(method, url, headers, timeout):
+            calls.append(url)
+            if "key+in" in url or "key%20in" in url:
+                return 400, json.dumps({"errorMessages": ["An issue with key 'MCS27-1' does not exist"]})
+            return 200, json.dumps({"issues": []})
+        items = jira.fetch({"client": "Zespri", "site": "zespriqa.atlassian.net", "credential": "c"}, ["MCS27-1"],
+                           http=http, keychain=lambda s: ("e", "t"))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(list(items), [])
+        self.assertIn("unknown", " ".join(getattr(items, "errors", [])))
+
+    # QA-004 / QA-006: a Keychain prompt under launchd, or an empty secret
+    def test_AC55_keychain_timeout_is_a_clear_reason(self):
+        jira = load("jira")
+        with mock.patch.object(jira.subprocess, "run", side_effect=subprocess.TimeoutExpired("security", 10)):
+            with self.assertRaisesRegex(RuntimeError, "Keychain"):
+                jira.keychain("orch-jira-Zespri")
+
+    def test_AC55_empty_secret_is_no_credential(self):
+        jira = load("jira")
+        meta = subprocess.CompletedProcess([], 0, stdout='    "acct"<blob>="me@x"\n', stderr="")
+        empty = subprocess.CompletedProcess([], 0, stdout="\n", stderr="")
+        with mock.patch.object(jira.subprocess, "run", side_effect=[meta, empty]):
+            self.assertIsNone(jira.keychain("orch-jira-Zespri"))
+
+    # QA-005: a 3xx must not carry the Basic auth header to another host
+    def test_AC56_auth_header_is_not_redirected(self):
+        jira = load("jira")
+        seen = {}
+
+        class Resp:
+            status = 200
+            def read(self):
+                return b"{}"
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout):
+            seen["redirected"] = dict(req.headers)
+            seen["unredirected"] = dict(req.unredirected_hdrs)
+            return Resp()
+        with mock.patch.object(jira.urllib.request, "urlopen", urlopen):
+            jira.http("GET", "https://zespriqa.atlassian.net/x", {"Authorization": "Basic abc", "Accept": "a"}, 5)
+        self.assertNotIn("Authorization", seen["redirected"])
+        self.assertEqual(seen["unredirected"].get("Authorization"), "Basic abc")
+
+    # QA-003: syncs must stop at the source deadline instead of writing notes while they're read
+    def test_AC65_sync_respects_a_shared_deadline(self):
+        gather = load("gather")
+        bin_ = self.ai / "harness" / "bin"
+        bin_.mkdir(parents=True)
+        (bin_ / "orch").write_text("#!/bin/sh\nsleep 1.2\n")
+        (bin_ / "orch").chmod(0o755)
+        t0 = __import__("time").monotonic()
+        r = gather.run_source("jira sync", gather.jira_sync(["A", "B", "C"]), 3, {"timeout_s": 2})
+        self.assertLess(__import__("time").monotonic() - t0, 2.5)
+        self.assertTrue(r["ok"])
+        self.assertIn("out of time", r["reason"])
+
+    # QA-008: two worktrees with the same folder name under different projects share an id
+    def test_AC60_worktree_ids_include_the_parent(self):
+        a = dict(git("feat-x", dirty=True, change_days=5), worktree=True, parent="zespri-mcs-ui")
+        b = dict(git("feat-x", dirty=True, change_days=5), worktree=True, parent="qriousgpt")
+        ids = self.ids(self.build(facts(src("git", [a, b])))["needs"])
+        self.assertEqual(sorted(ids), ["repo:qriousgpt/feat-x", "repo:zespri-mcs-ui/feat-x"])
+
+    # QA-009: the cap took arrival order, so older PRs were always the ones pushed into "+N more"
+    def test_AC54_inflight_is_sorted_before_the_cap(self):
+        notes = [note("K-%d" % n, updated=days_ago(0)) for n in range(1, 7)]
+        v = self.build(facts(src("progress", notes), src("prs", [pr(5, review="REVIEW_REQUIRED", updated=days_ago(6))])))
+        self.assertIn("pr:zespri-mcs-api#5", self.ids(v["inflight"]))
+
+    # QA-010: new edits on an already-dirty repo must bring back an "until it changes" deferral
+    def test_AC60_git_sig_moves_on_new_edits_not_on_age(self):
+        base = git("r", dirty=True, change_days=5)
+        s1 = self.build(facts(src("git", [dict(base, last_change_ts=100)])))["needs"][0]["sig"]
+        older = self.build(facts(src("git", [dict(base, last_change_ts=100, last_change_days=6)])))["needs"][0]["sig"]
+        edited = self.build(facts(src("git", [dict(base, last_change_ts=200)])))["needs"][0]["sig"]
+        self.assertEqual(s1, older)
+        self.assertNotEqual(s1, edited)
+
+    # Electron QA-002: an undeferred item must go back to the section it came from
+    def test_AC62_deferred_items_remember_their_section(self):
+        f = facts(src("prs", [pr(1, role="review requested"), pr(2, review="REVIEW_REQUIRED")]))
+        v = self.build(f)
+        d = {i["id"]: {"mode": "forever"} for i in v["needs"] + v["inflight"]}
+        hidden = {i["id"]: i["section"] for i in self.build(f, d)["deferred"]}
+        self.assertEqual(hidden, {"pr:zespri-mcs-api#1": "needs", "pr:zespri-mcs-api#2": "inflight"})
+
+
 if __name__ == "__main__":
     unittest.main()

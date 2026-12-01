@@ -66,7 +66,7 @@ def ticket_lines(notes, jira, now):
             age = days_since(n.get("updated"), now) or 0
             needs.append(line("ticket:" + key, s, client, key, "%s · blocked: %s" % (key + (" · " + title if title else ""), blocked), age, url))
         else:
-            inflight.append(line("ticket:" + key, s, client, key, text, 0, url))
+            inflight.append(line("ticket:" + key, s, client, key, text, days_since(n.get("updated"), now) or 0, url))
     return needs, inflight
 
 
@@ -97,7 +97,10 @@ def git_line(g):
     if not bits:
         return None
     name = g.get("repo")
-    return line("repo:" + name, sig(g.get("head"), g.get("dirty"), g.get("ahead")), g.get("client"), g.get("ticket"),
+    rid = "%s/%s" % (g.get("parent"), name) if g.get("worktree") and g.get("parent") else name  # worktree names repeat
+    # The newest edit's time, not its age: new edits bring a deferral back, a day passing doesn't
+    s = sig(g.get("head"), g.get("dirty"), g.get("ahead"), g.get("last_change_ts"))
+    return line("repo:" + rid, s, g.get("client"), g.get("ticket"),
                 "%s `%s` · %s" % (name, g.get("branch"), " · ".join(bits)), age)
 
 
@@ -142,14 +145,15 @@ def build(facts, now, deferred):
     hidden = []
     deferred = deferred if isinstance(deferred, dict) else {}
 
-    def keep(section):
+    def keep(section, name):
         out = []
         for i in section:
             (hidden if is_deferred(i, deferred.get(i["id"]), now) else out).append(i)
+            i["section"] = name  # so an Undefer in the card puts it back where it came from
         return out
 
-    needs = sorted(keep(needs), key=lambda i: -i["age"])
-    inflight = keep(inflight)
+    needs = sorted(keep(needs, "needs"), key=lambda i: -i["age"])
+    inflight = sorted(keep(inflight, "inflight"), key=lambda i: -i["age"])  # oldest first, before the cap
     return {"needs": needs, "inflight": inflight[:INFLIGHT_MAX], "more": max(0, len(inflight) - INFLIGHT_MAX),
             "deferred": hidden}
 
