@@ -9,7 +9,7 @@ Sessions without a hook (started before the hooks were installed) are found from
 On a machine restored with the harness, `~/.ai/harness/bootstrap.sh` does this for you (see `~/.ai/harness/SETUP.md`). By hand:
 
 ```sh
-gh repo clone Yntrinzix/nexus ~/Projects/nexus && cd ~/Projects/nexus
+gh repo clone Yntrinzix/Nexus.ai ~/Projects/nexus && cd ~/Projects/nexus
 python3 install.py            # adds the hooks; --dry-run shows the changes first
 cd app && npm ci && npm run app
 ```
