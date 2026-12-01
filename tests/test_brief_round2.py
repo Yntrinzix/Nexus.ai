@@ -81,7 +81,7 @@ class HighLevel(Sandbox):
         v = self.build(facts(src("git", [git("nexus"), git("qriousgpt", dirty=True, change_days=0)]),
                              src("verify", [{"source": "verify", "repo": "nexus", "status": "verified: ok", "client": "Personal", "ticket": "No ticket"}]),
                              src("progress", [note("MCS27-61")])))
-        self.assertEqual(set(v), {"needs", "inflight", "more", "deferred"})
+        self.assertEqual(set(v), {"needs", "worth", "inflight", "more", "deferred"})  # worth: round 3, AC66
         self.assertEqual(self.ids(v["needs"]), [])
         self.assertEqual(self.ids(v["inflight"]), ["ticket:MCS27-61"])
 

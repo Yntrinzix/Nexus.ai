@@ -9,12 +9,16 @@ until it changes" and come back on its own.
 import datetime
 import hashlib
 import json
+import re
 from pathlib import Path
 
 ATTENTION_DAYS = 3
 STALE_NOTE_DAYS = 7  # a daily brief: a week-old note is already suspect
 STATUS_MAX = 60
 INFLIGHT_MAX = 5
+BLOCKED_LONG_DAYS = 14
+APPROVED_STALE_DAYS = 3
+TICKET = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-\d+)(?![0-9])")  # same as gather.TICKET
 MODES = ("change", "week", "forever")
 
 
@@ -104,6 +108,39 @@ def git_line(g):
                 "%s `%s` · %s" % (name, g.get("branch"), " · ".join(bits)), age)
 
 
+def worth_lines(items, now):
+    """Mismatches a script can spot but only judgement can settle; Overlord reviews these (AC66)."""
+    out = []
+    done = {j["ticket"]: j for j in items.get("jira", []) if j.get("jira_category") == "done"}
+    done.update({c["ticket"]: c for c in items.get("closed", []) if c.get("ticket") not in done})
+    for g in items.get("git", []):
+        key = g.get("ticket")
+        if key in (None, "", "No ticket"):
+            m = TICKET.search(g.get("branch") or "")
+            key = m.group(1) if m else None
+        if key in done and ((g.get("ahead") or 0) > 0 or g.get("dirty")):
+            work = "%s unpushed" % g["ahead"] if g.get("ahead") else "uncommitted work"
+            out.append(line("worth:done-unpushed:" + key, sig(g.get("head"), g.get("ahead"), g.get("last_change_ts")),
+                            g.get("client"), key, "%s is done, but %s `%s` still has %s" % (key, g.get("repo"), g.get("branch"), work),
+                            g.get("last_commit_days") or 0))
+    for n in items.get("progress", []):
+        key, blocked = n.get("ticket"), (n.get("blocked_on") or "").strip()
+        age = days_since(n.get("updated"), now)
+        if blocked and not blocked.lower().startswith("nothing") and age is not None and age >= BLOCKED_LONG_DAYS:
+            out.append(line("worth:blocked-long:" + key, sig(blocked, n.get("updated")), n.get("client"), key,
+                            "%s · blocked on %s for %dd · still true?" % (key, glance(blocked), age), age))
+        if n.get("docs_missing"):
+            out.append(line("worth:doc-missing:" + key, sig(n["docs_missing"]), n.get("client"), key,
+                            "%s · linked doc missing: %s" % (key, ", ".join(n["docs_missing"]))))
+    for p in items.get("pr", []):
+        age = days_since(p.get("updated_at"), now) or 0
+        if p.get("role") != "review requested" and (p.get("review") or "").upper() == "APPROVED" and age >= APPROVED_STALE_DAYS:
+            ref = "%s#%s" % (p.get("repo"), p.get("number"))
+            out.append(line("worth:approved-unmerged:" + ref, sig(p.get("updated_at")), p.get("client"), p.get("ticket"),
+                            "%s PR #%s approved %dd ago, not merged" % (p.get("repo"), p.get("number"), age), age, p.get("url", "")))
+    return out
+
+
 def is_deferred(item, entry, now):
     if not isinstance(entry, dict) or entry.get("mode") not in MODES:
         return False
@@ -153,9 +190,10 @@ def build(facts, now, deferred):
         return out
 
     needs = sorted(keep(needs, "needs"), key=lambda i: -i["age"])
+    worth = sorted(keep(worth_lines(items, now), "worth"), key=lambda i: -i["age"])
     inflight = sorted(keep(inflight, "inflight"), key=lambda i: -i["age"])  # oldest first, before the cap
-    return {"needs": needs, "inflight": inflight[:INFLIGHT_MAX], "more": max(0, len(inflight) - INFLIGHT_MAX),
-            "deferred": hidden}
+    return {"needs": needs, "worth": worth, "inflight": inflight[:INFLIGHT_MAX],
+            "more": max(0, len(inflight) - INFLIGHT_MAX), "deferred": hidden}
 
 
 def render(view, facts):
@@ -163,6 +201,9 @@ def render(view, facts):
         return "- %s · %s" % (i["client"], i["text"])
     out = ["## Needs you (%d)" % len(view["needs"])]
     out += [item(i) for i in view["needs"]] or ["- Nothing waiting on you"]
+    if view.get("worth"):
+        out += ["", "## Worth a look (%d)" % len(view["worth"])]
+        out += [item(i) for i in view["worth"]]
     out += ["", "## In flight (%d)" % (len(view["inflight"]) + view["more"])]
     out += [item(i) for i in view["inflight"]] or ["- Nothing in flight"]
     if view["more"]:

@@ -453,6 +453,9 @@ def main(argv):
             }
             if inner and inner != tty:  # informational: the nested pty the agent actually runs on
                 rec["innerTty"] = inner
+            if os.environ.get("NEXUS_ROLE") == "overlord":  # set by Nexus "Activate Overlord": pinned, not listed
+                rec["role"] = "overlord"
+                rec["title"] = "Overlord"
             parent = os.environ.get("NEXUS_PREVIOUS_SESSION", "")
             if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid:  # set by Nexus "Continue"
                 rec["previousSessionId"] = parent

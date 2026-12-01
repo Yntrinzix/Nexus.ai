@@ -184,7 +184,8 @@ def summarise(facts, cfg, ai, runner=None):
     if not unchanged:
         # The view, not raw facts: smaller, and deferred items never reach the AI
         sources = [{k: s.get(k) for k in ("name", "ok", "reason")} for s in facts.get("sources", [])]
-        prompt = PROMPT % json.dumps({"needs": v["needs"], "inflight": v["inflight"], "more": v["more"], "sources": sources}, indent=1)
+        prompt = PROMPT % json.dumps({"needs": v["needs"], "worth": v["worth"], "inflight": v["inflight"], "more": v["more"],
+                                     "sources": sources}, indent=1)
         for p in chain(cfg):
             r = providers.call(p, prompt, runner, cfg.get("ai_timeout_s", 180))
             if r["ok"]:

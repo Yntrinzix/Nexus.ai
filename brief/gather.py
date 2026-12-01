@@ -122,20 +122,45 @@ def is_closed(state):
     return bool(words) and words[0] in CLOSED
 
 
-def source_progress(cfg):
+def notes():
+    """(path, frontmatter) for every ticket note, skipping _sessions and other underscore dirs."""
     tickets = ai_home() / "Tickets"
     if not tickets.is_dir():
-        return []
-    items = []
+        return
     for client in sorted(c for c in tickets.iterdir() if c.is_dir() and not c.name.startswith("_")):
         for ticket in sorted(t for t in client.iterdir() if t.is_dir()):
             p = ticket / "progress.md"
             if p.is_file():
-                fm = frontmatter(p.read_text(errors="replace"))
-                if is_closed(fm.get("state", "")):
-                    continue
-                items.append(dict({k: cap(fm.get(k, "")) for k in FIELDS}, source="progress", path=str(p)))
+                yield p, frontmatter(p.read_text(errors="replace"))
+
+
+def missing_docs(note_path, raw):
+    """`docs:` entries ([a, b]; ~/…, absolute, or relative to the ticket folder) that don't exist (AC66)."""
+    out = []
+    for entry in (e.strip() for e in raw.strip().strip("[]").split(",")):
+        if not entry:
+            continue
+        path = Path(os.path.expanduser(entry))
+        if not path.is_absolute():
+            path = note_path.parent / path
+        if not path.exists():
+            out.append(entry)
+    return out
+
+
+def source_progress(cfg):
+    items = []
+    for p, fm in notes():
+        if not is_closed(fm.get("state", "")):
+            items.append(dict({k: cap(fm.get(k, "")) for k in FIELDS}, source="progress", path=str(p),
+                              docs_missing=missing_docs(p, fm.get("docs", ""))))
     return items
+
+
+def source_closed(cfg):
+    """Closed notes, for one check only: Done in Jira or locally, but a branch still has work on it (AC67)."""
+    return [{"source": "closed", "path": str(p), "state": fm.get("state", "")} for p, fm in notes()
+            if is_closed(fm.get("state", ""))]
 
 
 class Partial(list):
@@ -278,6 +303,7 @@ def sources(cfg):
     out = [("jira sync", jira_sync(clients))] if clients else []
     out += [
         ("progress", source_progress),
+        ("closed", source_closed),
         ("git", lambda c: each_repo(c, git_state)),
         ("verify", lambda c: each_repo(c, verify_state, include_worktrees=False)),
         ("prs", lambda c: each_repo(c, pr_state, include_worktrees=False)),

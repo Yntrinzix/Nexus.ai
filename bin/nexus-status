@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""The bigger picture in one read-only call: live agent sessions plus today's morning brief.
+
+  nexus-status          readable summary
+  nexus-status --json   same data as JSON
+
+Reads $NEXUS_HOME/sessions (default ~/.nexus) and $NEXUS_AI_HOME/Briefs (default ~/.ai). Writes nothing, and a
+missing or malformed file is skipped rather than fatal, so any agent can run it before deciding what to look at.
+"""
+
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+
+STATE_WORDS = {"needs-you": "waiting on you", "done": "your turn", "thinking": "thinking", "idle": "open"}
+
+
+def nexus_home():
+    return Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+
+
+def ai_home():
+    return Path(os.environ.get("NEXUS_AI_HOME") or Path.home() / ".ai")
+
+
+def today():
+    fixed = os.environ.get("NEXUS_BRIEF_NOW")
+    return (datetime.datetime.fromisoformat(fixed) if fixed else datetime.datetime.now()).date().isoformat()
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def sessions():
+    out = []
+    folder = nexus_home() / "sessions"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        rec = read_json(path)
+        if isinstance(rec, dict) and rec.get("sessionId"):
+            out.append({k: rec.get(k) for k in ("sessionId", "agent", "state", "title", "repo", "branch", "ticket", "role", "updated")})
+    return sorted(out, key=lambda r: -(r.get("updated") or 0))
+
+
+def brief():
+    briefs = ai_home() / "Briefs"
+    dates = sorted(p.name[:10] for p in briefs.glob("*.brief.json") if p.name[:10] <= today()) if briefs.is_dir() else []
+    for date in reversed(dates):
+        data = read_json(briefs / ("%s.brief.json" % date))
+        if not isinstance(data, dict):
+            continue
+        facts = read_json(briefs / ("%s.facts.json" % date)) or {}
+        failing = [{"name": s.get("name"), "reason": s.get("reason")} for s in facts.get("sources", [])
+                   if isinstance(s, dict) and not s.get("ok")] if isinstance(facts, dict) else []
+        pick = lambda key: [i for i in data.get(key) or [] if isinstance(i, dict)]
+        return {"date": date, "generated_at": data.get("generated_at"), "needs": pick("needs"), "worth": pick("worth"),
+                "inflight": pick("inflight"), "more": data.get("more") or 0, "deferred": len(pick("deferred")),
+                "failing": failing}
+    return None
+
+
+def render(data):
+    lines = ["Sessions (%d)" % len(data["sessions"])]
+    for s in data["sessions"]:
+        where = " ".join(x for x in (s.get("repo"), s.get("branch") and "(%s)" % s["branch"], s.get("ticket")) if x)
+        lines.append("- %s · %s · %s%s" % (s.get("title") or s.get("sessionId"), s.get("agent"),
+                                          STATE_WORDS.get(s.get("state"), s.get("state")), " · " + where if where else ""))
+    b = data["brief"]
+    if b is None:
+        lines += ["", "Brief: none yet"]
+        return "\n".join(lines)
+    lines += ["", "Brief %s (needs %d · worth %d · in flight %d · deferred %d)" % (
+        b["date"], len(b["needs"]), len(b["worth"]), len(b["inflight"]) + b["more"], b["deferred"])]
+    for title, key in (("Needs you", "needs"), ("Worth a look", "worth")):
+        if b[key]:
+            lines.append(title)
+            lines += ["- %s · %s" % (i.get("client"), i.get("text")) for i in b[key]]
+    if b["failing"]:
+        lines.append("Failing sources")
+        lines += ["- %s: %s" % (f["name"], f["reason"]) for f in b["failing"]]
+    return "\n".join(lines)
+
+
+def main(argv):
+    data = {"sessions": sessions(), "brief": brief()}
+    print(json.dumps(data, indent=1) if "--json" in argv else render(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -162,7 +162,8 @@ class Gather(Sandbox):
         gone.mkdir()
         (gone / "progress.md").write_text("---\nid: MCS27-2\nstate: Cancelled\n---\n")
         facts = self.gather.gather(self.cfg())
-        tickets = {i["ticket"] for s in facts["sources"] for i in s["items"]}
+        # The internal `closed` source exists only for the done-but-unpushed check (AC67); it never shows as a line
+        tickets = {i["ticket"] for s in facts["sources"] if s["name"] != "closed" for i in s["items"]}
         self.assertIn("MCS27-110", tickets)
         self.assertNotIn("MCS27-1", tickets)
         self.assertNotIn("MCS27-2", tickets)

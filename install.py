@@ -25,6 +25,7 @@ from pathlib import Path
 STATUS = Path(__file__).resolve().parent / "hooks" / "status.py"
 RECALL = Path(__file__).resolve().parent / "hooks" / "recall.py"
 BRIEF_RUN = Path(__file__).resolve().parent / "brief" / "run.py"
+NEXUS_STATUS = Path(__file__).resolve().parent / "bin" / "nexus-status"
 BRIEF_LABEL = "ai.nexus.brief"
 COPILOT_EVENTS = ["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]
 CORTEX_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]
@@ -130,25 +131,30 @@ def show(changes):
 
 def link_recall(uninstall, dry):
     """$NEXUS_HOME/bin/recall.py → this repo's copy, so Nexus branches can name one short, stable path."""
-    link = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus") / "bin" / "recall.py"
+    link_bin(RECALL, uninstall, dry)
+
+
+def link_bin(target, uninstall, dry):
+    """$NEXUS_HOME/bin/<name> → this repo's copy; a real file of the same name is left alone."""
+    link = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus") / "bin" / target.name
     current = link.resolve() if link.is_symlink() else None
     if uninstall:
-        if current == RECALL:
+        if current == target:
             print("%s %s" % ("would remove" if dry else "removed", link))
             if not dry:
                 link.unlink()
         return
-    if current == RECALL:
+    if current == target:
         return
     if link.exists() and not link.is_symlink():
         print("left alone: %s is a real file, not our link" % link)
         return
-    print("%s %s -> %s" % ("would link" if dry else "linked", link, RECALL))
+    print("%s %s -> %s" % ("would link" if dry else "linked", link, target))
     if not dry:
         link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if link.is_symlink():
             link.unlink()
-        link.symlink_to(RECALL)
+        link.symlink_to(target)
 
 
 def brief_plist():
@@ -178,6 +184,7 @@ def brief(uninstall, dry):
     agents = Path(os.environ.get("NEXUS_LAUNCHAGENTS") or Path.home() / "Library" / "LaunchAgents")
     target = agents / ("%s.plist" % BRIEF_LABEL)
     domain = "gui/%d" % os.getuid()
+    link_bin(NEXUS_STATUS, uninstall, dry)  # `nexus-status`: the board + brief for any agent (AC68)
     if uninstall:
         if not target.exists():
             print("Nothing to change: the brief job is not installed.")
