@@ -174,7 +174,8 @@ class InstallEnv(unittest.TestCase):
     def test_AC12_custom_ai_home_is_passed_to_the_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if k not in LAUNCH_VARS}
-            env.update(NEXUS_LAUNCHAGENTS=tmp, NEXUS_NO_LAUNCHCTL="1", NEXUS_AI_HOME=str(Path(tmp) / "ai"))
+            env.update(NEXUS_LAUNCHAGENTS=tmp, NEXUS_NO_LAUNCHCTL="1", NEXUS_AI_HOME=str(Path(tmp) / "ai"),
+                       NEXUS_HOME=str(Path(tmp) / "nexus"))  # never the real ~/.nexus
             subprocess.run([sys.executable, str(ROOT / "install.py"), "--brief"], env=env, check=True, capture_output=True)
             data = plistlib.loads((Path(tmp) / "ai.nexus.brief.plist").read_bytes())
             self.assertEqual(data["EnvironmentVariables"]["NEXUS_AI_HOME"], str(Path(tmp) / "ai"))
