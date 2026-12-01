@@ -13,8 +13,10 @@ import type {
   BranchReply,
   CloseReply,
   ContinueReply,
+  DeferReply,
   FocusReply,
   OpenDocReply,
+  OpenUrlReply,
   ParentReply,
   RunBriefReply,
   SetProviderReply,
@@ -108,6 +110,11 @@ const setup = async () => {
     ),
     runBrief: vi.fn(async (): Promise<RunBriefReply> => 'started'),
     setBriefProvider: vi.fn(async (_value: string): Promise<SetProviderReply> => 'saved'),
+    deferBriefItem: vi.fn(
+      async (_id: string, _mode: string, _sig: string): Promise<DeferReply> => 'saved',
+    ),
+    undeferBriefItem: vi.fn(async (_id: string): Promise<DeferReply> => 'saved'),
+    openBriefUrl: vi.fn(async (_url: string): Promise<OpenUrlReply> => 'opened'),
   } satisfies NexusApi;
   await act(async () => {
     render(<App api={api} />);

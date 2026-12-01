@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyDeferrals,
+  type BriefItem,
+  type BriefSections,
   briefState,
+  isDeferId,
+  isDeferMode,
+  isDeferred,
+  isOpenableUrl,
   isProvider,
+  isSig,
   latestBriefDate,
   localDate,
   MISSING_TEXT,
   parseBrief,
+  parseSections,
   providerOf,
+  withDeferral,
+  withoutDeferral,
   withProvider,
 } from './brief';
 
@@ -109,6 +120,7 @@ describe('parseBrief', () => {
       provider: '',
       sources: [],
       body: '',
+      sections: null,
     });
   });
 
@@ -197,5 +209,226 @@ describe('provider config', () => {
     expect(providerOf('{"provider":"gpt"}')).toBeNull();
     expect(providerOf('{bad')).toBeNull();
     expect(providerOf(null)).toBeNull();
+  });
+});
+
+const item = (over: Partial<BriefItem> = {}): BriefItem => ({
+  id: 'pr:nexus#12',
+  sig: 'abc123def456',
+  client: 'Nexus',
+  ticket: 'MCS27-18',
+  text: 'nexus PR #12 · waiting on your review',
+  url: 'https://github.com/acme/nexus/pull/12',
+  age: 2,
+  ...over,
+});
+
+const sectionsOf = (over: Partial<BriefSections> = {}): BriefSections => ({
+  needs: [item()],
+  inflight: [
+    item({ id: 'ticket:MCS27-3', sig: '212d64de42e7', text: 'MCS27-3 · in-review', url: '' }),
+  ],
+  more: 0,
+  deferred: [],
+  ...over,
+});
+
+const TODAY = new Date(2026, 11, 1, 9, 0);
+
+describe('parseSections', () => {
+  it('AC62: reads needs, inflight, more and deferred from brief.json', () => {
+    const raw = JSON.stringify({
+      ...sectionsOf({ more: 3, deferred: [item({ id: 'repo:old' })] }),
+      date: '2026-12-01',
+      generated_at: '2026-12-01T07:00:00',
+      provider: 'none',
+    });
+    expect(parseSections(raw)).toEqual(
+      sectionsOf({ more: 3, deferred: [item({ id: 'repo:old' })] }),
+    );
+  });
+
+  it.each([null, '', '{not json', '[]', '"text"', 'null'])(
+    'AC62: malformed brief.json %j → null, never throws',
+    (raw) => {
+      expect(parseSections(raw)).toBeNull();
+    },
+  );
+
+  it('AC62: drops items without a string id/text and fills missing fields', () => {
+    const raw = JSON.stringify({
+      needs: [{ id: 1, text: 'x' }, { id: 'pr:a#1' }, 'junk', null, { id: 'pr:a#2', text: 'ok' }],
+      inflight: 'nope',
+      more: 'many',
+    });
+    expect(parseSections(raw)).toEqual({
+      needs: [{ id: 'pr:a#2', sig: '', client: '', ticket: '', text: 'ok', url: '', age: 0 }],
+      inflight: [],
+      more: 0,
+      deferred: [],
+    });
+  });
+});
+
+describe('isDeferred (mirrors view.is_deferred)', () => {
+  it('AC61: forever hides', () => {
+    expect(isDeferred(item(), { mode: 'forever' }, TODAY)).toBe(true);
+  });
+
+  it('AC61: week hides while until is after today, and shows again once expired', () => {
+    expect(isDeferred(item(), { mode: 'week', until: '2026-12-02' }, TODAY)).toBe(true);
+    expect(isDeferred(item(), { mode: 'week', until: '2026-12-01' }, TODAY)).toBe(false);
+    expect(isDeferred(item(), { mode: 'week', until: '2026-11-20' }, TODAY)).toBe(false);
+  });
+
+  it('AC61: change hides while the sig is unchanged, shows when it differs', () => {
+    expect(isDeferred(item(), { mode: 'change', sig: 'abc123def456' }, TODAY)).toBe(true);
+    expect(isDeferred(item(), { mode: 'change', sig: 'ffffff000000' }, TODAY)).toBe(false);
+    expect(isDeferred(item(), { mode: 'change' }, TODAY)).toBe(false);
+  });
+
+  it.each([
+    null,
+    'forever',
+    [],
+    {},
+    { mode: 'snooze' },
+    { mode: 'week' },
+    { mode: 'week', until: 'soon' },
+    { mode: 'week', until: '2026-13-40' },
+    { mode: 'week', until: 20261208 },
+  ])('AC61: malformed entry %j hides nothing', (entry) => {
+    expect(isDeferred(item(), entry, TODAY)).toBe(false);
+  });
+});
+
+describe('applyDeferrals', () => {
+  it('AC63: moves hidden items from needs/inflight into deferred', () => {
+    const deferred = JSON.stringify({
+      'pr:nexus#12': { mode: 'forever' },
+      'ticket:MCS27-3': { mode: 'change', sig: '212d64de42e7' },
+    });
+    const view = applyDeferrals(sectionsOf(), deferred, TODAY);
+    expect(view.needs).toEqual([]);
+    expect(view.inflight).toEqual([]);
+    expect(view.deferred.map((i) => i.id)).toEqual(['pr:nexus#12', 'ticket:MCS27-3']);
+  });
+
+  it('AC63: a run-time deferred item no longer hidden is restored under needs', () => {
+    const old = item({ id: 'repo:old', text: 'old repo' });
+    const view = applyDeferrals(sectionsOf({ deferred: [old] }), '{}', TODAY);
+    expect(view.needs.map((i) => i.id)).toEqual(['pr:nexus#12', 'repo:old']);
+    expect(view.deferred).toEqual([]);
+  });
+
+  it('AC61: an expired week or changed sig keeps the item visible', () => {
+    const deferred = JSON.stringify({
+      'pr:nexus#12': { mode: 'week', until: '2026-11-30' },
+      'ticket:MCS27-3': { mode: 'change', sig: '000000aaaaaa' },
+    });
+    expect(applyDeferrals(sectionsOf(), deferred, TODAY)).toEqual(sectionsOf());
+  });
+
+  it.each([null, '{bad', '[]', '"x"', '42'])(
+    'AC61: a missing or malformed deferred.json %j hides nothing',
+    (raw) => {
+      const run = sectionsOf({ deferred: [item({ id: 'repo:old' })] });
+      const view = applyDeferrals(run, raw, TODAY);
+      expect(view.needs.map((i) => i.id)).toEqual(['pr:nexus#12', 'repo:old']);
+      expect(view.deferred).toEqual([]);
+    },
+  );
+});
+
+describe('withDeferral / withoutDeferral', () => {
+  it('AC63: week writes until = today + 7 local, keeping other entries', () => {
+    const raw = JSON.stringify({ 'repo:x': { mode: 'forever' } });
+    expect(JSON.parse(withDeferral(raw, 'pr:nexus#12', 'week', 'abc123', TODAY) ?? '')).toEqual({
+      'repo:x': { mode: 'forever' },
+      'pr:nexus#12': { mode: 'week', until: '2026-12-08' },
+    });
+  });
+
+  it('AC63: week crosses a month end', () => {
+    const next = withDeferral(null, 'pr:a#1', 'week', '', new Date(2026, 11, 28, 23, 30));
+    expect(JSON.parse(next ?? '')).toEqual({ 'pr:a#1': { mode: 'week', until: '2027-01-04' } });
+  });
+
+  it('AC63: change stores the sig, forever stores only the mode', () => {
+    expect(JSON.parse(withDeferral(null, 'pr:a#1', 'change', 'abc123', TODAY) ?? '')).toEqual({
+      'pr:a#1': { mode: 'change', sig: 'abc123' },
+    });
+    expect(JSON.parse(withDeferral('{}', 'pr:a#1', 'forever', 'abc123', TODAY) ?? '')).toEqual({
+      'pr:a#1': { mode: 'forever' },
+    });
+  });
+
+  it.each(['{bad', '[]', '"x"', 'null'])(
+    'AC61: a malformed deferred.json %j is never overwritten',
+    (raw) => {
+      expect(withDeferral(raw, 'pr:a#1', 'forever', '', TODAY)).toBeNull();
+      expect(withoutDeferral(raw, 'pr:a#1')).toBeNull();
+    },
+  );
+
+  it('AC63: withoutDeferral removes only that id; an unknown id is a no-op', () => {
+    const raw = JSON.stringify({ 'pr:a#1': { mode: 'forever' }, 'repo:x': { mode: 'forever' } });
+    expect(JSON.parse(withoutDeferral(raw, 'pr:a#1') ?? '')).toEqual({
+      'repo:x': { mode: 'forever' },
+    });
+    expect(JSON.parse(withoutDeferral(raw, 'pr:zzz#9') ?? '')).toEqual(JSON.parse(raw));
+    expect(JSON.parse(withoutDeferral(null, 'pr:a#1') ?? '')).toEqual({});
+  });
+});
+
+describe('defer validation', () => {
+  it.each(['pr:nexus#12', 'ticket:MCS27-3', 'repo:zespri-mcs-ui', 'repo:nexus:verify'])(
+    'AC63: %s is a valid id',
+    (id) => {
+      expect(isDeferId(id)).toBe(true);
+    },
+  );
+
+  it.each([
+    '',
+    'pr:',
+    'job:x',
+    'pr:a b',
+    'pr:../../etc',
+    `pr:${'a'.repeat(121)}`,
+    1,
+    null,
+    '__proto__',
+  ])('AC63: %j is not a valid id', (id) => {
+    expect(isDeferId(id)).toBe(false);
+  });
+
+  it('AC63: modes and sigs', () => {
+    expect(['change', 'week', 'forever'].every(isDeferMode)).toBe(true);
+    expect([undefined, 'snooze', 'WEEK'].some(isDeferMode)).toBe(false);
+    expect(isSig('a70f0f40a18d')).toBe(true);
+    expect(['', 'abc', 'XYZ123', 'a'.repeat(41), 12].some(isSig)).toBe(false);
+  });
+
+  it.each([
+    'https://github.com/acme/nexus/pull/12',
+    'https://zespri.atlassian.net/browse/MCS27-118',
+  ])('AC64: %s may be opened', (url) => {
+    expect(isOpenableUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'http://github.com/acme/nexus',
+    'https://github.com.evil.com/acme',
+    'https://github.com',
+    'file:///etc/passwd',
+    'https://evil.com/https://github.com/x',
+    'https://zespri.atlassian.net/browse/MCS27-118?x=1',
+    'https://github.com/acme nexus',
+    '',
+    null,
+  ])('AC64: %j may not be opened', (url) => {
+    expect(isOpenableUrl(url)).toBe(false);
   });
 });

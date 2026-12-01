@@ -1,5 +1,14 @@
 import { type DismissKey, dismissKey, type RowView } from '../core/board';
-import { type BriefPush, isProvider, type Provider } from '../core/brief';
+import {
+  type BriefPush,
+  type DeferMode,
+  isDeferId,
+  isDeferMode,
+  isOpenableUrl,
+  isProvider,
+  isSig,
+  type Provider,
+} from '../core/brief';
 import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
@@ -25,6 +34,9 @@ export const CH = {
   getBrief: 'brief:get',
   runBrief: 'brief:run-now',
   setBriefProvider: 'brief:set-provider',
+  deferBrief: 'brief:defer',
+  undeferBrief: 'brief:undefer',
+  openBriefUrl: 'brief:open-url',
 } as const;
 
 export const AUTOMATION_SETTINGS_URL =
@@ -77,6 +89,12 @@ export type RunBriefReply = 'started' | 'not-installed' | 'error';
 
 /** `invalid`: not one of none/cortex/copilot, so config.json was left alone (AC18). */
 export type SetProviderReply = 'saved' | 'invalid' | 'error';
+
+/** `invalid`: bad id/mode/sig; `error`: write failed or deferred.json is malformed (left untouched). */
+export type DeferReply = 'saved' | 'invalid' | 'error';
+
+/** `invalid`: not a GitHub or Jira browse URL, so nothing was opened (AC64). */
+export type OpenUrlReply = 'opened' | 'invalid' | 'error';
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
 export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
@@ -174,6 +192,11 @@ export interface IpcDeps {
   /** `launchctl kickstart` on the brief job; nothing else (AC17). */
   runBrief?: () => Promise<RunBriefReply>;
   setProvider?: (provider: Provider) => Promise<Exclude<SetProviderReply, 'invalid'>>;
+  /** Writes deferred.json only; never GitHub or Jira (AC64). */
+  setDeferral?: (id: string, mode: DeferMode, sig: string | null) => Promise<DeferReply>;
+  clearDeferral?: (id: string) => Promise<DeferReply>;
+  /** shell.openExternal; injectable so tests prove a bad URL never reaches it. */
+  openExternal?: (url: string) => Promise<void>;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -281,6 +304,22 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
   runBrief: async (): Promise<RunBriefReply> => (deps.runBrief ? deps.runBrief() : 'error'),
   setBriefProvider: async (value: unknown): Promise<SetProviderReply> =>
     isProvider(value) && deps.setProvider ? deps.setProvider(value) : 'invalid',
+  deferBriefItem: async (id: unknown, mode: unknown, sig: unknown): Promise<DeferReply> => {
+    if (!isDeferId(id) || !isDeferMode(mode) || !deps.setDeferral) return 'invalid';
+    if (mode === 'change' && !isSig(sig)) return 'invalid';
+    return deps.setDeferral(id, mode, isSig(sig) ? sig : null);
+  },
+  undeferBriefItem: async (id: unknown): Promise<DeferReply> =>
+    isDeferId(id) && deps.clearDeferral ? deps.clearDeferral(id) : 'invalid',
+  openBriefUrl: async (url: unknown): Promise<OpenUrlReply> => {
+    if (!isOpenableUrl(url) || !deps.openExternal) return 'invalid';
+    try {
+      await deps.openExternal(url);
+      return 'opened';
+    } catch {
+      return 'error';
+    }
+  },
   getSettings: (): SettingsView => deps.settings(),
   setSetting: (key: unknown, value: unknown): boolean => {
     if (!isSettingKey(key) || typeof value !== 'boolean') return false;

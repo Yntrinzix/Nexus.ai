@@ -21,6 +21,8 @@ export interface BriefView {
   sources: BriefSource[];
   /** Markdown without the Sources line and footer. */
   body: string;
+  /** `<date>.brief.json` with deferred.json applied; null for older briefs, which show `body`. */
+  sections: BriefSections | null;
 }
 
 /** `missing`: a weekday at/after 08:45 with no brief for today (AC16). */
@@ -98,6 +100,7 @@ export const parseBrief = (input: {
   md: string;
   facts: string | null;
   mtime: number;
+  sections?: BriefSections | null;
 }): BriefView => {
   const lines = input.md.split('\n');
   const footerAt = lines.findLastIndex((line) => line.trim() !== '');
@@ -120,6 +123,7 @@ export const parseBrief = (input: {
     provider: hasFooter ? footerProvider(footer) : '',
     sources: (isObject(facts) ? factsSources(facts.sources) : null) ?? lineSources(sourcesLine),
     body,
+    sections: input.sections ?? null,
   };
 };
 
@@ -140,4 +144,164 @@ export const withProvider = (raw: string | null, provider: Provider): string | n
   const config = raw === null ? {} : parseJson(raw);
   if (!isObject(config)) return null; // rewriting would silently drop repo_clients and ticket_sources
   return `${JSON.stringify({ ...config, provider }, null, 2)}\n`;
+};
+
+/** One line of `<date>.brief.json`, as brief/view.py writes it (AC60). */
+export interface BriefItem {
+  id: string;
+  sig: string;
+  client: string;
+  ticket: string;
+  text: string;
+  url: string;
+  age: number;
+}
+
+export interface BriefSections {
+  needs: BriefItem[];
+  inflight: BriefItem[];
+  /** In-flight lines past the 5 shown (AC54). */
+  more: number;
+  deferred: BriefItem[];
+}
+
+export const DEFER_MODES = ['change', 'week', 'forever'] as const;
+export type DeferMode = (typeof DEFER_MODES)[number];
+
+const DEFER_ID = /^(pr|ticket|repo):[A-Za-z0-9._#:-]{1,120}$/;
+const SIG = /^[0-9a-f]{6,40}$/;
+const OPENABLE_URLS = [
+  /^https:\/\/github\.com\/[^\s]+$/,
+  /^https:\/\/[a-z0-9-]+\.atlassian\.net\/browse\/[A-Z][A-Z0-9]+-\d+$/,
+];
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})/;
+const WEEK_DAYS = 7;
+
+export const isDeferId = (value: unknown): value is string =>
+  typeof value === 'string' && DEFER_ID.test(value);
+
+export const isDeferMode = (value: unknown): value is DeferMode =>
+  DEFER_MODES.some((mode) => mode === value);
+
+export const isSig = (value: unknown): value is string =>
+  typeof value === 'string' && SIG.test(value);
+
+/** Only GitHub and Jira browse links reach the browser (AC64). */
+export const isOpenableUrl = (value: unknown): value is string =>
+  typeof value === 'string' && OPENABLE_URLS.some((pattern) => pattern.test(value));
+
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+
+const itemsOf = (value: unknown): BriefItem[] =>
+  Array.isArray(value)
+    ? value.flatMap((entry) =>
+        isObject(entry) && typeof entry.id === 'string' && typeof entry.text === 'string'
+          ? [
+              {
+                id: entry.id,
+                sig: text(entry.sig),
+                client: text(entry.client),
+                ticket: text(entry.ticket),
+                text: entry.text,
+                url: text(entry.url),
+                age: typeof entry.age === 'number' && Number.isFinite(entry.age) ? entry.age : 0,
+              },
+            ]
+          : [],
+      )
+    : [];
+
+/** The sections of `<date>.brief.json`; null when it's missing or not an object (older briefs). */
+export const parseSections = (raw: string | null): BriefSections | null => {
+  const brief = parseJson(raw);
+  if (!isObject(brief)) return null;
+  return {
+    needs: itemsOf(brief.needs),
+    inflight: itemsOf(brief.inflight),
+    more: typeof brief.more === 'number' && brief.more > 0 ? Math.floor(brief.more) : 0,
+    deferred: itemsOf(brief.deferred),
+  };
+};
+
+/** A real calendar date in an until string, as Python's date.fromisoformat(until[:10]) accepts it. */
+const untilDate = (value: unknown): string | null => {
+  const match = typeof value === 'string' ? ISO_DATE.exec(value) : null;
+  if (!match) return null;
+  const [, year, month, day] = match.map(Number);
+  const date = new Date(year ?? 0, (month ?? 0) - 1, day ?? 0);
+  return date.getMonth() + 1 === month && date.getDate() === day ? localDate(date) : null;
+};
+
+/** Mirrors brief/view.py is_deferred: anything malformed hides nothing (AC61). */
+export const isDeferred = (item: BriefItem, entry: unknown, now: Date): boolean => {
+  if (!isObject(entry) || !isDeferMode(entry.mode)) return false;
+  if (entry.mode === 'forever') return true;
+  if (entry.mode === 'week') {
+    const until = untilDate(entry.until);
+    return until !== null && until > localDate(now);
+  }
+  return entry.sig === item.sig;
+};
+
+const deferredMap = (raw: string | null) => {
+  const map = parseJson(raw);
+  return isObject(map) ? map : {};
+};
+
+/**
+ * Re-applies deferred.json live, so a Defer or Undefer shows without a rerun (AC63). A run-time deferred item that
+ * is no longer hidden goes back under Needs you: the run didn't record its section, and an item the user just
+ * asked to see again belongs at the top.
+ */
+export const applyDeferrals = (
+  sections: BriefSections,
+  rawDeferred: string | null,
+  now: Date,
+): BriefSections => {
+  const map = deferredMap(rawDeferred);
+  const hidden = (item: BriefItem) =>
+    isDeferred(item, Object.hasOwn(map, item.id) ? map[item.id] : undefined, now);
+  const restored = sections.deferred.filter((item) => !hidden(item));
+  return {
+    needs: [...sections.needs.filter((item) => !hidden(item)), ...restored],
+    inflight: sections.inflight.filter((item) => !hidden(item)),
+    more: sections.more,
+    deferred: [
+      ...sections.needs.filter(hidden),
+      ...sections.inflight.filter(hidden),
+      ...sections.deferred.filter(hidden),
+    ],
+  };
+};
+
+const plusDays = (now: Date, days: number) =>
+  localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+
+const deferralEntry = (mode: DeferMode, sig: string, now: Date) => {
+  if (mode === 'change') return { mode, sig };
+  if (mode === 'week') return { mode, until: plusDays(now, WEEK_DAYS) };
+  return { mode };
+};
+
+const existingMap = (raw: string | null) => (raw === null ? {} : parseJson(raw));
+
+const toJson = (map: Record<string, unknown>) => `${JSON.stringify(map, null, 1)}\n`;
+
+/** deferred.json text with `id` deferred; null when the existing file is malformed, so it's never overwritten. */
+export const withDeferral = (
+  raw: string | null,
+  id: string,
+  mode: DeferMode,
+  sig: string,
+  now: Date,
+): string | null => {
+  const map = existingMap(raw);
+  return isObject(map) ? toJson({ ...map, [id]: deferralEntry(mode, sig, now) }) : null;
+};
+
+/** deferred.json text without `id`; an unknown id leaves it as it was. Null when malformed. */
+export const withoutDeferral = (raw: string | null, id: string): string | null => {
+  const map = existingMap(raw);
+  if (!isObject(map)) return null;
+  return toJson(Object.fromEntries(Object.entries(map).filter(([key]) => key !== id)));
 };

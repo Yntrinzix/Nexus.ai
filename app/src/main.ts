@@ -21,7 +21,15 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { createBriefWatcher, defaultLaunchctl, readBrief, runNow, setProvider } from './brief';
+import {
+  clearDeferral,
+  createBriefWatcher,
+  defaultLaunchctl,
+  readBrief,
+  runNow,
+  setDeferral,
+  setProvider,
+} from './brief';
 import { type DismissKey, derive, effectiveState, expireDismissals } from './core/board';
 import { loadConfig } from './core/config';
 import { mergeRecords } from './core/discover';
@@ -503,6 +511,20 @@ const handlers = createIpcHandlers({
     void briefWatcher.poll();
     return result === 'invalid' ? 'error' : result;
   },
+  // Each write re-polls so the card hides or restores the item at once (AC63)
+  setDeferral: async (id, mode, sig) => {
+    const result = await setDeferral(config.aiHome, id, mode, sig, new Date());
+    log('brief.defer', { id, mode, result });
+    void briefWatcher.poll();
+    return result;
+  },
+  clearDeferral: async (id) => {
+    const result = await clearDeferral(config.aiHome, id);
+    log('brief.undefer', { id, result });
+    void briefWatcher.poll();
+    return result;
+  },
+  openExternal: (url) => shell.openExternal(url),
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -550,6 +572,15 @@ const registerIpc = () => {
   ipcMain.handle(CH.runBrief, (event) => (trusted(event) ? handlers.runBrief() : 'error'));
   ipcMain.handle(CH.setBriefProvider, (event, value: unknown) =>
     trusted(event) ? handlers.setBriefProvider(value) : 'invalid',
+  );
+  ipcMain.handle(CH.deferBrief, (event, id: unknown, mode: unknown, sig: unknown) =>
+    trusted(event) ? handlers.deferBriefItem(id, mode, sig) : 'invalid',
+  );
+  ipcMain.handle(CH.undeferBrief, (event, id: unknown) =>
+    trusted(event) ? handlers.undeferBriefItem(id) : 'invalid',
+  );
+  ipcMain.handle(CH.openBriefUrl, (event, url: unknown) =>
+    trusted(event) ? handlers.openBriefUrl(url) : 'invalid',
   );
   ipcMain.handle(CH.copyResume, (event, id: unknown) =>
     trusted(event) ? handlers.copyResume(id) : '',

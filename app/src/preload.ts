@@ -7,8 +7,10 @@ import {
   CH,
   type CloseReply,
   type ContinueReply,
+  type DeferReply,
   type FocusReply,
   type OpenDocReply,
+  type OpenUrlReply,
   type ParentReply,
   type RunBriefReply,
   type SetProviderReply,
@@ -57,6 +59,12 @@ const api = {
   runBrief: (): Promise<RunBriefReply> => ipcRenderer.invoke(CH.runBrief),
   setBriefProvider: (provider: string): Promise<SetProviderReply> =>
     ipcRenderer.invoke(CH.setBriefProvider, provider),
+  /** Hides a brief item via deferred.json; main validates every argument. */
+  deferBriefItem: (id: string, mode: string, sig: string): Promise<DeferReply> =>
+    ipcRenderer.invoke(CH.deferBrief, id, mode, sig),
+  undeferBriefItem: (id: string): Promise<DeferReply> => ipcRenderer.invoke(CH.undeferBrief, id),
+  /** Opens a GitHub or Jira link; main refuses anything else. */
+  openBriefUrl: (url: string): Promise<OpenUrlReply> => ipcRenderer.invoke(CH.openBriefUrl, url),
   getSettings: (): Promise<SettingsView> => ipcRenderer.invoke(CH.getSettings),
   setSetting: (key: SettingKey, value: boolean): Promise<boolean> =>
     ipcRenderer.invoke(CH.setSetting, key, value),

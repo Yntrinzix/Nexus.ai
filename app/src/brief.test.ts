@@ -5,10 +5,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BRIEF_LABEL,
+  clearDeferral,
   createBriefWatcher,
   type Launchctl,
   readBrief,
   runNow,
+  setDeferral,
   setProvider,
 } from './brief';
 
@@ -176,5 +178,166 @@ describe('createBriefWatcher', () => {
     watcher.start();
     watcher.stop();
     vi.useRealTimers();
+  });
+});
+
+const BRIEF_JSON = JSON.stringify({
+  needs: [
+    {
+      id: 'pr:nexus#12',
+      sig: 'abc123def456',
+      client: 'Nexus',
+      ticket: 'MCS27-18',
+      text: 'nexus PR #12 · waiting on your review',
+      url: 'https://github.com/acme/nexus/pull/12',
+      age: 2,
+    },
+  ],
+  inflight: [
+    {
+      id: 'ticket:MCS27-3',
+      sig: '212d64de42e7',
+      client: 'Zespri',
+      ticket: 'MCS27-3',
+      text: 'MCS27-3 · in-review',
+      url: '',
+      age: 0,
+    },
+  ],
+  more: 2,
+  deferred: [],
+  date: '2026-12-01',
+  generated_at: '2026-12-01T07:00:00',
+  provider: 'none',
+});
+
+const briefHome = (files: Record<string, string> = {}) =>
+  aiHome({
+    '2026-12-01.md': '## Needs you (1)\n- Nexus · x',
+    '2026-12-01.brief.json': BRIEF_JSON,
+    ...files,
+  });
+
+const deferredFile = (home: string) => join(home, 'Briefs', 'deferred.json');
+const readDeferred = (home: string) => JSON.parse(readFileSync(deferredFile(home), 'utf8'));
+const ids = (items: { id: string }[] | undefined) => items?.map((item) => item.id);
+
+describe('readBrief sections', () => {
+  it('AC62: reads brief.json into Needs you / In flight with deferred.json applied', async () => {
+    const home = await briefHome({ 'deferred.json': '{"ticket:MCS27-3":{"mode":"forever"}}' });
+    const sections = (await readBrief(home, TUESDAY_9AM)).brief?.sections;
+    expect(ids(sections?.needs)).toEqual(['pr:nexus#12']);
+    expect(sections?.inflight).toEqual([]);
+    expect(sections?.more).toBe(2);
+    expect(ids(sections?.deferred)).toEqual(['ticket:MCS27-3']);
+  });
+
+  it('AC62: an older brief without brief.json falls back to the markdown body', async () => {
+    const home = await aiHome({ '2026-12-01.md': '# today' });
+    const push = await readBrief(home, TUESDAY_9AM);
+    expect(push.brief?.sections).toBeNull();
+    expect(push.brief?.body).toBe('# today');
+  });
+
+  it('AC62: a malformed brief.json falls back to the markdown body, never throws', async () => {
+    const home = await aiHome({ '2026-12-01.md': '# today', '2026-12-01.brief.json': '{nope' });
+    expect((await readBrief(home, TUESDAY_9AM)).brief?.sections).toBeNull();
+  });
+
+  it('AC61: a malformed deferred.json hides nothing', async () => {
+    const home = await briefHome({ 'deferred.json': '[1,2' });
+    const sections = (await readBrief(home, TUESDAY_9AM)).brief?.sections;
+    expect(ids(sections?.needs)).toEqual(['pr:nexus#12']);
+    expect(ids(sections?.inflight)).toEqual(['ticket:MCS27-3']);
+  });
+});
+
+describe('setDeferral / clearDeferral', () => {
+  it('AC63: Defer for a week hides the item immediately and writes until = today+7', async () => {
+    const home = await briefHome();
+    const onUpdate = vi.fn();
+    const watcher = createBriefWatcher({ aiHome: home, now: () => TUESDAY_9AM, onUpdate });
+    await watcher.poll();
+    expect(await setDeferral(home, 'pr:nexus#12', 'week', null, TUESDAY_9AM)).toBe('saved');
+    expect(readDeferred(home)).toEqual({ 'pr:nexus#12': { mode: 'week', until: '2026-12-08' } });
+    await watcher.poll();
+    const pushed = onUpdate.mock.calls[1]?.[0];
+    expect(ids(pushed.brief.sections.needs)).toEqual([]);
+    expect(ids(pushed.brief.sections.deferred)).toEqual(['pr:nexus#12']);
+  });
+
+  it('AC63: Defer until it changes stores the sig and keeps other entries', async () => {
+    const home = await briefHome({ 'deferred.json': '{"repo:x":{"mode":"forever"}}' });
+    expect(await setDeferral(home, 'ticket:MCS27-3', 'change', '212d64de42e7', TUESDAY_9AM)).toBe(
+      'saved',
+    );
+    expect(readDeferred(home)).toEqual({
+      'repo:x': { mode: 'forever' },
+      'ticket:MCS27-3': { mode: 'change', sig: '212d64de42e7' },
+    });
+    expect(readdirSync(join(home, 'Briefs')).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('AC63: Undefer shows the item again; an unknown id is a no-op saved', async () => {
+    const home = await briefHome({ 'deferred.json': '{"pr:nexus#12":{"mode":"forever"}}' });
+    expect(ids((await readBrief(home, TUESDAY_9AM)).brief?.sections?.needs)).toEqual([]);
+    expect(await clearDeferral(home, 'pr:nexus#12')).toBe('saved');
+    expect(ids((await readBrief(home, TUESDAY_9AM)).brief?.sections?.needs)).toEqual([
+      'pr:nexus#12',
+    ]);
+    expect(await clearDeferral(home, 'pr:unknown#1')).toBe('saved');
+    expect(readDeferred(home)).toEqual({});
+  });
+
+  it('AC63: Undefer with no deferred.json writes nothing', async () => {
+    const home = await briefHome();
+    expect(await clearDeferral(home, 'pr:nexus#12')).toBe('saved');
+    expect(readdirSync(join(home, 'Briefs'))).not.toContain('deferred.json');
+  });
+
+  it('AC61: a malformed deferred.json is refused and left untouched', async () => {
+    const home = await briefHome({ 'deferred.json': '{broken' });
+    expect(await setDeferral(home, 'pr:nexus#12', 'forever', null, TUESDAY_9AM)).toBe('error');
+    expect(await clearDeferral(home, 'pr:nexus#12')).toBe('error');
+    expect(readFileSync(deferredFile(home), 'utf8')).toBe('{broken');
+  });
+
+  it.each([
+    ['job:x', 'forever', null],
+    ['pr:a b', 'forever', null],
+    [42, 'forever', null],
+    ['pr:nexus#12', 'snooze', null],
+    ['pr:nexus#12', undefined, null],
+    ['pr:nexus#12', 'change', null],
+    ['pr:nexus#12', 'change', 'NOT-HEX'],
+    ['pr:nexus#12', 'change', 'abc'],
+  ])('AC63: setDeferral(%j, %j, %j) is invalid and writes nothing', async (id, mode, sig) => {
+    const home = await briefHome();
+    expect(await setDeferral(home, id, mode, sig, TUESDAY_9AM)).toBe('invalid');
+    expect(readdirSync(join(home, 'Briefs'))).not.toContain('deferred.json');
+  });
+
+  it.each(['', 'ticket:', null, '../deferred'])(
+    'AC63: clearDeferral(%j) is invalid',
+    async (id) => {
+      expect(await clearDeferral(await briefHome(), id)).toBe('invalid');
+    },
+  );
+
+  it('AC63: an unwritable AI home reports error', async () => {
+    const home = await aiHome();
+    writeFileSync(join(home, 'file'), '');
+    expect(await setDeferral(join(home, 'file'), 'pr:a#1', 'forever', null, TUESDAY_9AM)).toBe(
+      'error',
+    );
+  });
+
+  it('AC64: Defer never touches the network', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const home = await briefHome();
+    await setDeferral(home, 'pr:nexus#12', 'forever', null, TUESDAY_9AM);
+    await clearDeferral(home, 'pr:nexus#12');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });

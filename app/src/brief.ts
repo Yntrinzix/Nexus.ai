@@ -3,13 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  applyDeferrals,
   type BriefPush,
   briefState,
+  isDeferId,
+  isDeferMode,
   isProvider,
+  isSig,
   latestBriefDate,
   localDate,
   parseBrief,
+  parseSections,
   providerOf,
+  withDeferral,
+  withoutDeferral,
   withProvider,
 } from './core/brief';
 
@@ -19,12 +26,14 @@ const LAUNCHCTL_TIMEOUT_MS = 5000;
 // launchctl's "Could not find service" exit status.
 const NO_SERVICE = 113;
 const POLL_MS = 5000;
+const DEFERRED = 'deferred.json';
 
 /** Runs `/bin/launchctl <args>`; resolves to the exit status, null when killed. Injectable for tests. */
 export type Launchctl = (args: string[]) => Promise<number | null>;
 
 export type RunNowResult = 'started' | 'not-installed' | 'error';
 export type SetProviderResult = 'saved' | 'invalid' | 'error';
+export type DeferralResult = 'saved' | 'invalid' | 'error';
 
 export const defaultLaunchctl: Launchctl = (args) =>
   new Promise((resolve) => {
@@ -67,32 +76,64 @@ export const readBrief = async (aiHome: string, now: Date): Promise<BriefPush> =
   const provider = providerOf(await readText(join(dir, 'config.json')));
   if (date === null) return { brief: null, state: briefState(now, null), provider };
   const mdPath = join(dir, `${date}.md`);
+  const sections = parseSections(await readText(join(dir, `${date}.brief.json`)));
   const brief = parseBrief({
     date,
     md: (await readText(mdPath)) ?? '',
     facts: await readText(join(dir, `${date}.facts.json`)),
     mtime: await mtimeOf(mdPath),
+    sections: sections && applyDeferrals(sections, await readText(join(dir, DEFERRED)), now),
   });
   return { brief, state: briefState(now, brief), provider };
 };
 
-/** Sets `provider` in config.json, keeping other keys; tmp + rename so run.py never reads half a file (AC18). */
-export const setProvider = async (aiHome: string, value: unknown): Promise<SetProviderResult> => {
-  if (!isProvider(value)) return 'invalid';
+/**
+ * Rewrites a Briefs file from its current text; tmp + rename so run.py never reads half a file. `update` returning
+ * null means the existing file is malformed: leave it for a human rather than drop its keys.
+ */
+const rewrite = async (
+  aiHome: string,
+  name: string,
+  update: (raw: string | null) => string | null,
+): Promise<'saved' | 'error'> => {
   const dir = briefsDir(aiHome);
-  const file = join(dir, 'config.json');
-  const tmp = join(dir, `.config.json.${randomUUID()}.tmp`);
+  const tmp = join(dir, `.${name}.${randomUUID()}.tmp`);
   try {
     await mkdir(dir, { recursive: true });
-    const next = withProvider(await readText(file), value);
-    if (next === null) return 'error'; // malformed config: leave it for a human rather than drop its keys
+    const next = update(await readText(join(dir, name)));
+    if (next === null) return 'error';
     await writeFile(tmp, next, { mode: 0o600 });
-    await rename(tmp, file);
+    await rename(tmp, join(dir, name));
     return 'saved';
   } catch {
     await rm(tmp, { force: true }).catch(() => {});
     return 'error';
   }
+};
+
+/** Sets `provider` in config.json, keeping other keys (AC18). */
+export const setProvider = async (aiHome: string, value: unknown): Promise<SetProviderResult> =>
+  isProvider(value) ? rewrite(aiHome, 'config.json', (raw) => withProvider(raw, value)) : 'invalid';
+
+/** Defers one brief item in deferred.json; only writes that file, never calls GitHub or Jira (AC63, AC64). */
+export const setDeferral = async (
+  aiHome: string,
+  id: unknown,
+  mode: unknown,
+  sig: unknown,
+  now: Date,
+): Promise<DeferralResult> => {
+  if (!isDeferId(id) || !isDeferMode(mode)) return 'invalid';
+  if (mode === 'change' && !isSig(sig)) return 'invalid';
+  const itemSig = isSig(sig) ? sig : '';
+  return rewrite(aiHome, DEFERRED, (raw) => withDeferral(raw, id, mode, itemSig, now));
+};
+
+/** Undefers one item; with no deferred.json there's nothing to undo, so nothing is written. */
+export const clearDeferral = async (aiHome: string, id: unknown): Promise<DeferralResult> => {
+  if (!isDeferId(id)) return 'invalid';
+  if ((await readText(join(briefsDir(aiHome), DEFERRED))) === null) return 'saved';
+  return rewrite(aiHome, DEFERRED, (raw) => withoutDeferral(raw, id));
 };
 
 /** Only kicks the launchd job: Nexus never runs gather or summarise itself (AC17). */

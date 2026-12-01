@@ -586,4 +586,82 @@ describe('brief handlers', () => {
     expect(setProvider).toHaveBeenCalledWith('copilot');
     expect(await createIpcHandlers(deps).setBriefProvider('none')).toBe('invalid');
   });
+  it('AC63: deferBriefItem passes a valid id, mode and sig through to main', async () => {
+    const setDeferral = vi.fn(async () => 'saved' as const);
+    const h = createIpcHandlers({ ...deps, setDeferral });
+    expect(await h.deferBriefItem('pr:nexus#12', 'change', 'abc123def456')).toBe('saved');
+    expect(await h.deferBriefItem('ticket:MCS27-3', 'week', 'not a sig')).toBe('saved');
+    expect(setDeferral.mock.calls).toEqual([
+      ['pr:nexus#12', 'change', 'abc123def456'],
+      ['ticket:MCS27-3', 'week', null],
+    ]);
+    expect(await createIpcHandlers(deps).deferBriefItem('pr:a#1', 'forever', null)).toBe('invalid');
+  });
+
+  it.each([
+    ['job:x', 'forever', null],
+    ['pr:a b', 'week', null],
+    [{}, 'forever', null],
+    ['pr:a#1', 'snooze', null],
+    ['pr:a#1', 'change', undefined],
+    ['pr:a#1', 'change', 'ZZZZZZ'],
+  ])('AC63: deferBriefItem(%j, %j, %j) → invalid, nothing written', async (id, mode, sig) => {
+    const setDeferral = vi.fn(async () => 'saved' as const);
+    expect(await createIpcHandlers({ ...deps, setDeferral }).deferBriefItem(id, mode, sig)).toBe(
+      'invalid',
+    );
+    expect(setDeferral).not.toHaveBeenCalled();
+  });
+
+  it('AC63: undeferBriefItem validates the id', async () => {
+    const clearDeferral = vi.fn(async () => 'saved' as const);
+    const h = createIpcHandlers({ ...deps, clearDeferral });
+    expect(await h.undeferBriefItem('pr:nexus#12')).toBe('saved');
+    expect(await h.undeferBriefItem('../x')).toBe('invalid');
+    expect(clearDeferral.mock.calls).toEqual([['pr:nexus#12']]);
+    expect(await createIpcHandlers(deps).undeferBriefItem('pr:a#1')).toBe('invalid');
+  });
+
+  it('AC64: Defer reaches only the deferral writer, never openExternal', async () => {
+    const openExternal = vi.fn(async () => {});
+    const setDeferral = vi.fn(async () => 'saved' as const);
+    await createIpcHandlers({ ...deps, openExternal, setDeferral }).deferBriefItem(
+      'pr:nexus#12',
+      'forever',
+      null,
+    );
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://github.com/acme/nexus/pull/12',
+    'https://zespri.atlassian.net/browse/MCS27-118',
+  ])('AC64: openBriefUrl(%s) opens it in the browser', async (url) => {
+    const openExternal = vi.fn(async () => {});
+    expect(await createIpcHandlers({ ...deps, openExternal }).openBriefUrl(url)).toBe('opened');
+    expect(openExternal).toHaveBeenCalledWith(url);
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'http://github.com/acme/nexus',
+    'https://github.com.evil.com/acme',
+    'file:///etc/passwd',
+    'https://evil.atlassian.net.example.com/browse/MCS-1',
+    42,
+    undefined,
+  ])('AC64: openBriefUrl(%j) → invalid, nothing opened', async (url) => {
+    const openExternal = vi.fn(async () => {});
+    expect(await createIpcHandlers({ ...deps, openExternal }).openBriefUrl(url)).toBe('invalid');
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('AC64: a failing openExternal reports error; none wired is invalid', async () => {
+    const openExternal = vi.fn(async () => {
+      throw new Error('no browser');
+    });
+    const url = 'https://github.com/acme/nexus/pull/12';
+    expect(await createIpcHandlers({ ...deps, openExternal }).openBriefUrl(url)).toBe('error');
+    expect(await createIpcHandlers(deps).openBriefUrl(url)).toBe('invalid');
+  });
 });

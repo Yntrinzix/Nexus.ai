@@ -319,7 +319,14 @@ export function App({ api }: { api: NexusApi }) {
             </div>
           )}
 
-          <BriefCard push={brief} onRunNow={api.runBrief} onSetProvider={api.setBriefProvider} />
+          <BriefCard
+            push={brief}
+            onRunNow={api.runBrief}
+            onSetProvider={api.setBriefProvider}
+            onDefer={api.deferBriefItem}
+            onUndefer={api.undeferBriefItem}
+            onOpenUrl={api.openBriefUrl}
+          />
 
           <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">

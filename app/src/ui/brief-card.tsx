@@ -1,9 +1,20 @@
-import { ChevronDown, Newspaper, Play, TriangleAlert } from 'lucide-react';
+import { ChevronDown, Ellipsis, Newspaper, Play, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
-import { type BriefPush, isProvider, MISSING_TEXT, PROVIDERS, type Provider } from '../core/brief';
-import type { RunBriefReply, SetProviderReply } from '../shared/ipc';
+import {
+  type BriefItem,
+  type BriefPush,
+  type BriefSections,
+  type DeferMode,
+  isOpenableUrl,
+  isProvider,
+  MISSING_TEXT,
+  PROVIDERS,
+  type Provider,
+} from '../core/brief';
+import type { DeferReply, OpenUrlReply, RunBriefReply, SetProviderReply } from '../shared/ipc';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
+import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { cn } from './lib/utils';
 
@@ -11,7 +22,14 @@ interface Props {
   push: BriefPush | null;
   onRunNow: () => Promise<RunBriefReply>;
   onSetProvider: (provider: Provider) => Promise<SetProviderReply>;
+  onDefer: (id: string, mode: DeferMode, sig: string) => Promise<DeferReply>;
+  onUndefer: (id: string) => Promise<DeferReply>;
+  onOpenUrl: (url: string) => Promise<OpenUrlReply>;
 }
+
+type ItemActions = Pick<Props, 'onDefer' | 'onUndefer' | 'onOpenUrl'> & {
+  onNote: (note: string) => void;
+};
 
 const PROVIDER_LABEL: Record<Provider, string> = {
   none: 'Facts only',
@@ -30,6 +48,21 @@ const PROVIDER_NOTE: Record<SetProviderReply, string> = {
   invalid: 'Couldn’t save the provider',
   error: 'Couldn’t save the provider',
 };
+
+const DEFER_CHOICES: { mode: DeferMode; label: string }[] = [
+  { mode: 'change', label: 'Defer until it changes' },
+  { mode: 'week', label: 'Defer for a week' },
+  { mode: 'forever', label: 'Defer for good' },
+];
+
+const FAILED_NOTE = {
+  defer: 'Couldn’t defer that',
+  undefer: 'Couldn’t undefer that',
+  open: 'Couldn’t open that link',
+};
+
+const openLabel = (url: string) =>
+  url.startsWith('https://github.com/') ? 'Open on GitHub' : 'Open in Jira';
 
 const timeOf = (ms: number) =>
   new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }).format(ms);
@@ -90,7 +123,152 @@ function BriefBody({ body }: { body: string }) {
   );
 }
 
-export function BriefCard({ push, onRunNow, onSetProvider }: Props) {
+const menuItemClass =
+  'w-full rounded-md px-2 py-1.5 text-left text-xs outline-none hover:bg-muted focus-visible:bg-muted';
+
+function ItemRow({ item, actions }: { item: BriefItem; actions: ItemActions }) {
+  const [open, setOpen] = useState(false);
+  const run = async (action: () => Promise<string>, failed: string) => {
+    setOpen(false);
+    const reply = await action();
+    actions.onNote(reply === 'saved' || reply === 'opened' ? '' : failed);
+  };
+  return (
+    <li className="brief-item flex items-start gap-2">
+      <span className="client-chip shrink-0 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-xs text-muted-foreground">
+        {item.client}
+      </span>
+      <span className="min-w-0 flex-1 text-foreground/90">{item.text}</span>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-6 shrink-0"
+            aria-label={`Actions for ${item.ticket} · ${item.text}`}
+          >
+            <Ellipsis className="size-3.5" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" role="menu" className="flex w-52 flex-col gap-0.5 p-1">
+          {DEFER_CHOICES.map(({ mode, label }) => (
+            <button
+              key={mode}
+              type="button"
+              role="menuitem"
+              className={menuItemClass}
+              onClick={() =>
+                void run(() => actions.onDefer(item.id, mode, item.sig), FAILED_NOTE.defer)
+              }
+            >
+              {label}
+            </button>
+          ))}
+          {isOpenableUrl(item.url) && (
+            <button
+              type="button"
+              role="menuitem"
+              className={menuItemClass}
+              onClick={() => void run(() => actions.onOpenUrl(item.url), FAILED_NOTE.open)}
+            >
+              {openLabel(item.url)}
+            </button>
+          )}
+        </PopoverContent>
+      </Popover>
+    </li>
+  );
+}
+
+function ItemSection({
+  title,
+  items,
+  empty,
+  actions,
+}: {
+  title: string;
+  items: BriefItem[];
+  empty: string;
+  actions: ItemActions;
+}) {
+  return (
+    <section className="flex flex-col gap-1">
+      <h3 className="pt-1 font-heading text-sm font-semibold">{title}</h3>
+      {items.length ? (
+        <ul className="flex flex-col gap-1">
+          {items.map((item) => (
+            <ItemRow key={item.id} item={item} actions={actions} />
+          ))}
+        </ul>
+      ) : (
+        <p className="text-muted-foreground">{empty}</p>
+      )}
+    </section>
+  );
+}
+
+function BriefSectionsView({
+  sections,
+  actions,
+}: {
+  sections: BriefSections;
+  actions: ItemActions;
+}) {
+  const [showDeferred, setShowDeferred] = useState(false);
+  const undefer = async (id: string) =>
+    actions.onNote((await actions.onUndefer(id)) === 'saved' ? '' : FAILED_NOTE.undefer);
+  return (
+    <div className="brief-sections flex flex-col gap-2 text-sm leading-relaxed">
+      <ItemSection
+        title={`Needs you (${sections.needs.length})`}
+        items={sections.needs}
+        empty="Nothing waiting on you"
+        actions={actions}
+      />
+      <ItemSection
+        title={`In flight (${sections.inflight.length + sections.more})`}
+        items={sections.inflight}
+        empty="Nothing in flight"
+        actions={actions}
+      />
+      {sections.more > 0 && <p className="text-muted-foreground">+{sections.more} more</p>}
+      <button
+        type="button"
+        aria-expanded={showDeferred}
+        onClick={() => setShowDeferred(!showDeferred)}
+        className="flex items-center gap-1 self-start rounded text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <ChevronDown
+          className={cn('size-3.5 transition-transform', !showDeferred && '-rotate-90')}
+        />
+        {sections.deferred.length} deferred
+      </button>
+      {showDeferred && (
+        <ul className="flex flex-col gap-1">
+          {sections.deferred.map((item) => (
+            <li key={item.id} className="flex items-start gap-2 text-muted-foreground">
+              <span className="client-chip shrink-0 rounded-full border border-border px-2 py-0.5 text-xs">
+                {item.client}
+              </span>
+              <span className="min-w-0 flex-1">{item.text}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-xs"
+                aria-label={`Undefer ${item.text}`}
+                onClick={() => void undefer(item.id)}
+              >
+                Undefer
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function BriefCard({ push, onRunNow, onSetProvider, onDefer, onUndefer, onOpenUrl }: Props) {
   const [open, setOpen] = useState(true);
   const [note, setNote] = useState('');
   const brief = push?.brief ?? null;
@@ -176,7 +354,14 @@ export function BriefCard({ push, onRunNow, onSetProvider }: Props) {
           {note && <p className="text-xs text-muted-foreground">{note}</p>}
           {open && brief && (
             <div className="max-h-72 overflow-y-auto pr-1">
-              <BriefBody body={brief.body} />
+              {brief.sections ? (
+                <BriefSectionsView
+                  sections={brief.sections}
+                  actions={{ onDefer, onUndefer, onOpenUrl, onNote: setNote }}
+                />
+              ) : (
+                <BriefBody body={brief.body} />
+              )}
             </div>
           )}
         </CardContent>

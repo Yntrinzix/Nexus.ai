@@ -2,8 +2,8 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BriefPush, BriefView } from '../core/brief';
-import type { RunBriefReply, SetProviderReply } from '../shared/ipc';
+import type { BriefItem, BriefPush, BriefSections, BriefView } from '../core/brief';
+import type { DeferReply, OpenUrlReply, RunBriefReply, SetProviderReply } from '../shared/ipc';
 import { BriefCard } from './brief-card';
 import { TooltipProvider } from './components/ui/tooltip';
 
@@ -13,6 +13,7 @@ const view = (over: Partial<BriefView> = {}): BriefView => ({
   provider: 'cortex',
   sources: [],
   body: '# Morning brief\n\n## Nexus\n- MCS27-18 review waiting\nplain line',
+  sections: null,
   ...over,
 });
 
@@ -26,12 +27,33 @@ const push = (over: Partial<BriefPush> = {}): BriefPush => ({
 const setup = (initial: BriefPush | null) => {
   const onRunNow = vi.fn(async (): Promise<RunBriefReply> => 'started');
   const onSetProvider = vi.fn(async (_value: string): Promise<SetProviderReply> => 'saved');
-  const utils = render(
-    <TooltipProvider>
-      <BriefCard push={initial} onRunNow={onRunNow} onSetProvider={onSetProvider} />
-    </TooltipProvider>,
+  const onDefer = vi.fn(
+    async (_id: string, _mode: string, _sig: string): Promise<DeferReply> => 'saved',
   );
-  return { ...utils, onRunNow, onSetProvider };
+  const onUndefer = vi.fn(async (_id: string): Promise<DeferReply> => 'saved');
+  const onOpenUrl = vi.fn(async (_url: string): Promise<OpenUrlReply> => 'opened');
+  const card = (next: BriefPush | null) => (
+    <TooltipProvider>
+      <BriefCard
+        push={next}
+        onRunNow={onRunNow}
+        onSetProvider={onSetProvider}
+        onDefer={onDefer}
+        onUndefer={onUndefer}
+        onOpenUrl={onOpenUrl}
+      />
+    </TooltipProvider>
+  );
+  const utils = render(card(initial));
+  return {
+    ...utils,
+    onRunNow,
+    onSetProvider,
+    onDefer,
+    onUndefer,
+    onOpenUrl,
+    rerenderWith: (next: BriefPush | null) => utils.rerender(card(next)),
+  };
 };
 
 const card = () => document.querySelector<HTMLElement>('.brief-card');
@@ -115,20 +137,12 @@ describe('BriefCard', () => {
   });
 
   it('AC17: a new brief clears an old Run now note, so "isn’t installed" never outlives the install', async () => {
-    const { onRunNow, onSetProvider, rerender } = setup(push({ brief: null, state: 'missing' }));
+    const { onRunNow, rerenderWith } = setup(push({ brief: null, state: 'missing' }));
     onRunNow.mockResolvedValueOnce('not-installed');
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
     await settle();
     expect(card()?.textContent).toContain('The brief job isn’t installed');
-    rerender(
-      <TooltipProvider>
-        <BriefCard
-          push={push({ brief: view({ generatedAt: 99 }) })}
-          onRunNow={onRunNow}
-          onSetProvider={onSetProvider}
-        />
-      </TooltipProvider>,
-    );
+    rerenderWith(push({ brief: view({ generatedAt: 99 }) }));
     expect(card()?.textContent).not.toContain('isn’t installed');
   });
 
@@ -168,7 +182,7 @@ describe('BriefCard', () => {
   });
 
   it('AC19: no brief at all, empty body and all-✗ sources render without crashing', () => {
-    const { rerender } = setup(null);
+    const { rerenderWith } = setup(null);
     expect(card()).not.toBeNull();
     const all = (body: string) =>
       push({
@@ -186,15 +200,7 @@ describe('BriefCard', () => {
       all(''),
       all('\n\n'),
     ])
-      rerender(
-        <TooltipProvider>
-          <BriefCard
-            push={next}
-            onRunNow={async () => 'started'}
-            onSetProvider={async () => 'saved'}
-          />
-        </TooltipProvider>,
-      );
+      rerenderWith(next);
     expect(document.querySelectorAll('.source-chip')).toHaveLength(2);
   });
 
@@ -205,5 +211,157 @@ describe('BriefCard', () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('heading', { name: 'Nexus' })).toBeNull();
+  });
+
+  describe('sections (Round 2)', () => {
+    const item = (over: Partial<BriefItem> = {}): BriefItem => ({
+      id: 'pr:nexus#12',
+      sig: 'abc123def456',
+      client: 'Nexus',
+      ticket: 'MCS27-18',
+      text: 'nexus PR #12 · waiting on your review',
+      url: 'https://github.com/acme/nexus/pull/12',
+      age: 2,
+      ...over,
+    });
+    const ticket = item({
+      id: 'ticket:MCS27-3',
+      sig: '212d64de42e7',
+      client: 'Zespri',
+      ticket: 'MCS27-3',
+      text: 'MCS27-3 · in-review',
+      url: '',
+    });
+    const withSections = (over: Partial<BriefSections> = {}) =>
+      push({
+        brief: view({
+          sections: { needs: [item()], inflight: [ticket], more: 2, deferred: [], ...over },
+        }),
+      });
+    const actions = (name: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name }));
+      return screen.getByRole('menu');
+    };
+
+    it('AC50: renders Needs you and In flight with counts, client chips and +N more', () => {
+      setup(withSections());
+      expect(screen.getByRole('heading', { name: 'Needs you (1)' })).not.toBeNull();
+      expect(screen.getByRole('heading', { name: 'In flight (3)' })).not.toBeNull();
+      expect(card()?.textContent).toContain('+2 more');
+      expect(card()?.textContent).toContain('nexus PR #12 · waiting on your review');
+      expect(
+        [...document.querySelectorAll('.client-chip')].map((chip) => chip.textContent),
+      ).toEqual(['Nexus', 'Zespri']);
+      expect(screen.queryByRole('heading', { name: 'Nexus' })).toBeNull();
+      expect(card()?.textContent).toContain('0 deferred');
+    });
+
+    it('AC50: empty sections say so', () => {
+      setup(withSections({ needs: [], inflight: [], more: 0 }));
+      expect(card()?.textContent).toContain('Nothing waiting on you');
+      expect(card()?.textContent).toContain('Nothing in flight');
+    });
+
+    it('AC62: an older brief without sections still renders the markdown body', () => {
+      setup(push());
+      expect(screen.getByRole('heading', { name: 'Nexus' })).not.toBeNull();
+      expect(screen.queryByRole('heading', { name: /Needs you/ })).toBeNull();
+    });
+
+    it('AC63: each item offers the three Defer choices, until it changes first', () => {
+      setup(withSections());
+      const menu = actions(/Actions for MCS27-3/);
+      expect(
+        within(menu)
+          .getAllByRole('menuitem')
+          .map((entry) => entry.textContent),
+      ).toEqual(['Defer until it changes', 'Defer for a week', 'Defer for good']);
+    });
+
+    it.each([
+      ['Defer until it changes', 'change'],
+      ['Defer for a week', 'week'],
+      ['Defer for good', 'forever'],
+    ])('AC63: %s sends id, mode and sig to main', async (label, mode) => {
+      const { onDefer } = setup(withSections());
+      fireEvent.click(
+        within(actions(/Actions for MCS27-18/)).getByRole('menuitem', { name: label }),
+      );
+      await settle();
+      expect(onDefer).toHaveBeenCalledWith('pr:nexus#12', mode, 'abc123def456');
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('AC63: a deferred item hides as soon as main pushes, with no rerun', async () => {
+      const { rerenderWith } = setup(withSections());
+      rerenderWith(withSections({ needs: [], deferred: [item()] }));
+      expect(screen.getByRole('heading', { name: 'Needs you (0)' })).not.toBeNull();
+      expect(card()?.textContent).not.toContain('waiting on your review');
+      expect(card()?.textContent).toContain('1 deferred');
+    });
+
+    it('AC63: a failed Defer is reported', async () => {
+      const { onDefer } = setup(withSections());
+      onDefer.mockResolvedValueOnce('error');
+      fireEvent.click(
+        within(actions(/Actions for MCS27-18/)).getByRole('menuitem', { name: 'Defer for good' }),
+      );
+      await settle();
+      expect(card()?.textContent).toContain('Couldn’t defer that');
+    });
+
+    it('AC63: N deferred expands to a list with Undefer', async () => {
+      const { onUndefer } = setup(
+        withSections({ deferred: [item({ id: 'repo:old', text: 'old repo' })] }),
+      );
+      const toggle = screen.getByRole('button', { name: '1 deferred' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(card()?.textContent).not.toContain('old repo');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(card()?.textContent).toContain('old repo');
+      fireEvent.click(screen.getByRole('button', { name: 'Undefer old repo' }));
+      await settle();
+      expect(onUndefer).toHaveBeenCalledWith('repo:old');
+    });
+
+    it('AC64: a GitHub item gets Open, which asks main to open its URL', async () => {
+      const { onOpenUrl, onDefer } = setup(withSections());
+      const menu = actions(/Actions for MCS27-18/);
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Open on GitHub' }));
+      await settle();
+      expect(onOpenUrl).toHaveBeenCalledWith('https://github.com/acme/nexus/pull/12');
+      expect(onDefer).not.toHaveBeenCalled();
+    });
+
+    it('AC64: a Jira item gets Open in Jira', () => {
+      setup(
+        withSections({
+          inflight: [{ ...ticket, url: 'https://zespri.atlassian.net/browse/MCS27-3' }],
+        }),
+      );
+      expect(
+        within(actions(/Actions for MCS27-3/)).getByRole('menuitem', { name: 'Open in Jira' }),
+      ).not.toBeNull();
+    });
+
+    it.each(['', 'javascript:alert(1)', 'http://github.com/acme', 'https://github.com.evil.com/x'])(
+      'AC64: url %j gets no Open action',
+      (url) => {
+        setup(withSections({ needs: [item({ url })] }));
+        const menu = actions(/Actions for MCS27-18/);
+        expect(within(menu).queryByRole('menuitem', { name: /^Open/ })).toBeNull();
+      },
+    );
+
+    it('AC63: item text is rendered as text, never HTML', () => {
+      setup(
+        withSections({
+          needs: [item({ text: '<img src=x onerror=alert(1)>', client: '<b>x</b>' })],
+        }),
+      );
+      expect(card()?.querySelector('img, b')).toBeNull();
+      expect(card()?.textContent).toContain('<img src=x onerror=alert(1)>');
+    });
   });
 });
