@@ -1,0 +1,230 @@
+"""Collect the morning brief's facts. No AI here: every source is plain local reads or CLI calls.
+
+Each source runs in its own thread with a hard timeout, so one hung or broken source (expired auth, no network,
+missing CLI) becomes a ✗ entry in the facts instead of stopping the run. Items are tagged with a client and a
+ticket so the brief can group them without ever mixing one client's work into another's.
+"""
+
+import datetime
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+TICKET = re.compile(r"([A-Za-z][A-Za-z0-9]*-\d+)")  # same matching as ~/.ai/harness/hooks/handover.py
+FIELDS = ("title", "state", "next", "blocked_on", "updated")
+CMD_TIMEOUT = 20
+ADAPTERS = {}  # remote ticket systems, by `type`; v1 ships none (D1)
+
+
+def ai_home():
+    return Path(os.environ.get("NEXUS_AI_HOME") or Path.home() / ".ai")
+
+
+def projects_home():
+    return Path(os.environ.get("NEXUS_PROJECTS") or Path.home() / "Projects")
+
+
+def now():
+    fixed = os.environ.get("NEXUS_BRIEF_NOW")
+    return datetime.datetime.fromisoformat(fixed) if fixed else datetime.datetime.now().replace(microsecond=0)
+
+
+def run_source(name, fn, timeout_s, cfg=None):
+    """{name, ok, reason, items, ms}; never raises. The worker is a daemon, so a hung source can't hold the exit."""
+    box = {}
+
+    def work():
+        try:
+            box["items"] = list(fn(cfg))
+        except Exception as e:  # any failure is data for the brief, not a crash
+            box["error"] = "%s: %s" % (type(e).__name__, e) if str(e) else type(e).__name__
+
+    start = time.monotonic()
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout_s)
+    ms = int((time.monotonic() - start) * 1000)
+    if t.is_alive():
+        return {"name": name, "ok": False, "reason": "timeout after %ss" % timeout_s, "items": [], "ms": ms}
+    if "error" in box:
+        return {"name": name, "ok": False, "reason": box["error"], "items": [], "ms": ms}
+    return {"name": name, "ok": True, "reason": "", "items": box["items"], "ms": ms}
+
+
+def discover_repos(projects_dir):
+    """Git repos directly under ~/Projects, plus Worktrees/<project>/<branch> tagged with their parent."""
+    root = Path(projects_dir)
+    if not root.is_dir():
+        return []
+    repos = []
+    for d in sorted(root.iterdir()):
+        if d.name == "Worktrees" or not d.is_dir():
+            continue
+        if (d / ".git").exists():
+            repos.append({"name": d.name, "path": str(d), "worktree": False, "parent": None})
+    wt_root = root / "Worktrees"
+    if wt_root.is_dir():
+        for project in sorted(p for p in wt_root.iterdir() if p.is_dir()):
+            for wt in sorted(w for w in project.iterdir() if w.is_dir()):
+                if (wt / ".git").exists():
+                    repos.append({"name": wt.name, "path": str(wt), "worktree": True, "parent": project.name})
+    return repos
+
+
+def sh(argv, cwd):
+    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=CMD_TIMEOUT,
+                       env=dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0"))
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    out = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def source_progress(cfg):
+    tickets = ai_home() / "Tickets"
+    if not tickets.is_dir():
+        return []
+    items = []
+    for client in sorted(c for c in tickets.iterdir() if c.is_dir() and not c.name.startswith("_")):
+        for ticket in sorted(t for t in client.iterdir() if t.is_dir()):
+            p = ticket / "progress.md"
+            if p.is_file():
+                fm = frontmatter(p.read_text(errors="replace"))
+                items.append(dict({k: fm.get(k, "") for k in FIELDS}, source="progress", path=str(p)))
+    return items
+
+
+def each_repo(cfg, fn, include_worktrees=True):
+    """Run fn per repo; a repo that fails is noted, and the source only fails when every repo did."""
+    items, errors = [], []
+    repos = [r for r in discover_repos(projects_home()) if include_worktrees or not r["worktree"]]
+    for repo in repos:
+        try:
+            item = fn(repo)
+            if item is not None:
+                items.extend(item if isinstance(item, list) else [item])
+        except Exception as e:
+            errors.append("%s: %s" % (repo["name"], e))
+    if errors and not items:
+        raise RuntimeError("; ".join(errors))
+    return items
+
+
+def repo_item(repo, source, **extra):
+    return dict({"source": source, "repo": repo["name"], "worktree": repo["worktree"], "parent": repo["parent"]}, **extra)
+
+
+def git_state(repo):
+    rc, branch, err = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo["path"])
+    if rc:
+        raise RuntimeError(err or "git failed")
+    _, porcelain, _ = sh(["git", "status", "--porcelain"], repo["path"])
+    rc, counts, _ = sh(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"], repo["path"])
+    behind, ahead = (int(n) for n in counts.split()) if rc == 0 and len(counts.split()) == 2 else (None, None)
+    return repo_item(repo, "git", branch=branch, dirty=bool(porcelain), ahead=ahead, behind=behind)
+
+
+def verify_state(repo):
+    _, out, err = sh(["verify", "--status"], repo["path"])
+    return repo_item(repo, "verify", status=(out or err).splitlines()[0] if (out or err) else "unknown")
+
+
+def pr_state(repo):
+    rc, remote, _ = sh(["git", "remote", "get-url", "origin"], repo["path"])
+    if rc or "github.com" not in remote:
+        return None  # PRs only exist for GitHub remotes
+    rc, out, err = sh(["gh", "pr", "list", "--state", "open", "--search", "involves:@me",
+                       "--json", "number,title,headRefName,url,reviewDecision"], repo["path"])
+    if rc:
+        raise RuntimeError(err or "gh failed")
+    return [repo_item(repo, "pr", branch=p.get("headRefName", ""), number=p.get("number"), title=p.get("title", ""),
+                      url=p.get("url", ""), review=p.get("reviewDecision") or "") for p in json.loads(out or "[]")]
+
+
+def unsupported(entry):
+    def fn(cfg):
+        raise RuntimeError("unsupported ticket source type %r" % entry.get("type"))
+    return fn
+
+
+def sources(cfg):
+    out = [
+        ("progress", source_progress),
+        ("git", lambda c: each_repo(c, git_state)),
+        ("verify", lambda c: each_repo(c, verify_state, include_worktrees=False)),
+        ("prs", lambda c: each_repo(c, pr_state, include_worktrees=False)),
+    ]
+    for entry in cfg.get("ticket_sources") or []:
+        if not isinstance(entry, dict):
+            continue
+        adapter = ADAPTERS.get(entry.get("type"))
+        name = "tickets:%s:%s" % (entry.get("client", "?"), entry.get("type", "?"))  # never the credential
+        out.append((name, adapter(entry) if adapter else unsupported(entry)))
+    return out
+
+
+def gather(cfg):
+    timeout = cfg.get("timeout_s", 30)
+    results = [run_source(name, fn, timeout, cfg) for name, fn in sources(cfg)]
+    for r in results:
+        r["items"] = [attribute(i, cfg) for i in r["items"]]
+    return {"generated_at": now().isoformat(), "sources": results}
+
+
+def write_facts(facts, ai):
+    briefs = Path(ai) / "Briefs"
+    briefs.mkdir(parents=True, exist_ok=True)
+    path = briefs / ("%s.facts.json" % facts["generated_at"][:10])
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(json.dumps(facts, indent=2) + "\n")
+    os.replace(tmp, path)
+    return str(path)
+
+
+def client_for_repo(name, repo_clients):
+    for pattern, client in (repo_clients or {}).items():
+        if any(fnmatch.fnmatchcase(name, alt.strip()) for alt in pattern.split("|")):
+            return client
+    return None
+
+
+def from_ticket_folder(path):
+    """(client, ticket) when path is <ai>/Tickets/<client>/<ID>/..., else (None, None)."""
+    try:
+        rel = Path(path).resolve().relative_to((ai_home() / "Tickets").resolve()).parts
+    except (ValueError, OSError):
+        return None, None
+    if len(rel) >= 2 and not rel[0].startswith("_"):
+        return rel[0], rel[1]
+    return None, None
+
+
+def attribute(item, cfg):
+    """Client: ticket folder, then repo_clients (worktrees use their parent). Ticket: folder, then branch name."""
+    item = dict(item)
+    client, ticket = from_ticket_folder(item["path"]) if item.get("path") else (None, None)
+    if not client:
+        name = item.get("parent") if item.get("worktree") else item.get("repo")
+        client = client_for_repo(name, cfg.get("repo_clients")) if name else None
+    if not ticket:
+        m = TICKET.search(item.get("branch") or "")
+        ticket = m.group(1) if m else None
+    item["client"] = client or "Unassigned"
+    item["ticket"] = ticket or "No ticket"
+    return item

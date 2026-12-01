@@ -4,6 +4,7 @@
   python3 install.py              add the hooks (safe to re-run)
   python3 install.py --dry-run    show exactly what would change, write nothing
   python3 install.py --uninstall  remove only the Nexus hooks
+  python3 install.py --brief      schedule the morning brief (08:30 Mon–Fri); add --dry-run or --uninstall
 
 Copilot gets its own file ($COPILOT_HOME/hooks/nexus.json, default ~/.copilot), so no existing Copilot hook
 file is touched. Cortex has one config ($CORTEX_HOME/hooks.json, default ~/.snowflake/cortex): our entries are
@@ -14,13 +15,17 @@ Our entries are recognised by their command (status.py ... --agent), so moving t
 import difflib
 import json
 import os
+import plistlib
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 STATUS = Path(__file__).resolve().parent / "hooks" / "status.py"
 RECALL = Path(__file__).resolve().parent / "hooks" / "recall.py"
+BRIEF_RUN = Path(__file__).resolve().parent / "brief" / "run.py"
+BRIEF_LABEL = "ai.nexus.brief"
 COPILOT_EVENTS = ["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]
 CORTEX_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]
 TOOL_EVENTS = {"PostToolUse"}  # Cortex tool events need a matcher
@@ -146,9 +151,64 @@ def link_recall(uninstall, dry):
         link.symlink_to(RECALL)
 
 
+def brief_plist():
+    home = Path.home()
+    ai = Path(os.environ.get("NEXUS_AI_HOME") or home / ".ai")
+    path = ":".join([str(home / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    return {
+        "Label": BRIEF_LABEL,
+        "ProgramArguments": ["/usr/bin/python3", str(BRIEF_RUN)],
+        # One entry per weekday; launchd runs a missed calendar job once on wake
+        "StartCalendarInterval": [{"Weekday": d, "Hour": 8, "Minute": 30} for d in range(1, 6)],
+        "EnvironmentVariables": {"PATH": path},
+        "StandardOutPath": str(ai / "Briefs" / "run.log"),
+        "StandardErrorPath": str(ai / "Briefs" / "run.log"),
+    }
+
+
+def launchctl(*args):
+    if os.environ.get("NEXUS_NO_LAUNCHCTL"):
+        return
+    subprocess.run(["launchctl", *args], capture_output=True)
+
+
+def brief(uninstall, dry):
+    """~/Library/LaunchAgents/ai.nexus.brief.plist: the 08:30 Mon–Fri morning brief."""
+    agents = Path(os.environ.get("NEXUS_LAUNCHAGENTS") or Path.home() / "Library" / "LaunchAgents")
+    target = agents / ("%s.plist" % BRIEF_LABEL)
+    domain = "gui/%d" % os.getuid()
+    if uninstall:
+        if not target.exists():
+            print("Nothing to change: the brief job is not installed.")
+            return 0
+        print("%s %s" % ("would remove" if dry else "removed", target))
+        if not dry:
+            launchctl("bootout", domain, str(target))
+            target.unlink()
+        return 0
+    data = plistlib.dumps(brief_plist())
+    if dry:
+        sys.stdout.write(data.decode())
+        print("Dry run: nothing written.")
+        return 0
+    if target.exists() and target.read_bytes() == data:
+        print("Nothing to change: the brief job is already installed.")
+        return 0
+    agents.mkdir(parents=True, exist_ok=True)
+    launchctl("bootout", domain, str(target))  # reload so a changed schedule takes effect
+    tmp = target.with_name("." + target.name + ".nexus.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, target)
+    launchctl("bootstrap", domain, str(target))
+    print("installed %s (08:30 Mon–Fri)" % target)
+    return 0
+
+
 def main(argv):
     uninstall = "--uninstall" in argv
     dry = "--dry-run" in argv
+    if "--brief" in argv:
+        return brief(uninstall, dry)
     if not uninstall and not STATUS.exists():
         sys.exit("status hook not found at %s" % STATUS)
     link_recall(uninstall, dry)
