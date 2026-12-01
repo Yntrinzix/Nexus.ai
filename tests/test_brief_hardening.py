@@ -90,6 +90,14 @@ class Redaction(Sandbox):
         self.assertNotIn("abc123secretvalue", text)
         self.assertIn("[redacted]", text)
 
+    # Risk: plain instructions ("add-generic-password -s …", "the API token (prompts") get mangled into nonsense
+    def test_AC20_redaction_needs_a_key_value_shape(self):
+        procs = load("procs")
+        msg = "run `security add-generic-password -s orch-jira-Zespri -a <email> -w` (prompts for the API token)"
+        self.assertEqual(procs.redact(msg), msg)
+        self.assertNotIn("hunter2", procs.redact("password: hunter2"))
+        self.assertNotIn("abc.def", procs.redact("Authorization: Bearer abc.def"))
+
     def test_AC7_provider_failure_reason_is_redacted(self):
         providers = load("providers")
         r = providers.call("cortex", "p", lambda argv, t: (1, "", "auth failed: api_key=sk-SUPERSECRET"))

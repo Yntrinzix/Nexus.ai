@@ -11,7 +11,7 @@ import signal
 import subprocess
 
 # Key=value secrets, JWTs and long opaque runs (no hyphens, so ticket-style branch names survive)
-SECRETISH = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|bearer)\b\s*[:=]?\s*\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|\b[A-Za-z0-9_]{32,}\b")
+SECRETISH = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)\b\s*[:=]\s*\S+|\bbearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|\b[A-Za-z0-9_]{32,}\b")
 
 
 def redact(text):
