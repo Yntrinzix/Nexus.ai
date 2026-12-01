@@ -13,7 +13,7 @@ FIXTURES = ROOT / "tests" / "fixtures"
 
 
 class Homes:
-    """Throwaway COPILOT_HOME and CORTEX_HOME seeded with copies of the real configs."""
+    """Throwaway COPILOT_HOME, CORTEX_HOME and NEXUS_HOME; the real ones are never touched."""
 
     def __init__(self, cortex_fixture="cortex-hooks.json"):
         self.tmp = tempfile.TemporaryDirectory()
@@ -25,7 +25,10 @@ class Homes:
         shutil.copy(FIXTURES / "copilot-archangel.json", self.copilot / "hooks" / "archangel.json")
         if cortex_fixture:
             shutil.copy(FIXTURES / cortex_fixture, self.cortex / "hooks.json")
-        self.env = dict(os.environ, COPILOT_HOME=str(self.copilot), CORTEX_HOME=str(self.cortex))
+        self.nexus = base / "nexus"
+        # NEXUS_HOME too: uninstall removes the $NEXUS_HOME/bin links, which would delete the real ~/.nexus ones.
+        self.env = dict(os.environ, COPILOT_HOME=str(self.copilot), CORTEX_HOME=str(self.cortex),
+                        NEXUS_HOME=str(self.nexus))
 
     def run(self, *args):
         r = subprocess.run([sys.executable, str(INSTALL), *args], capture_output=True, text=True, env=self.env, timeout=20)
