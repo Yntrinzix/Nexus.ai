@@ -222,6 +222,7 @@ describe('BriefCard', () => {
       text: 'nexus PR #12 · waiting on your review',
       url: 'https://github.com/acme/nexus/pull/12',
       age: 2,
+      section: 'needs',
       ...over,
     });
     const ticket = item({

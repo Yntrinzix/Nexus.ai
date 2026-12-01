@@ -155,6 +155,8 @@ export interface BriefItem {
   text: string;
   url: string;
   age: number;
+  /** Where the run put it; an Undefer restores it there (brief.json `section`). */
+  section: 'needs' | 'inflight';
 }
 
 export interface BriefSections {
@@ -168,7 +170,8 @@ export interface BriefSections {
 export const DEFER_MODES = ['change', 'week', 'forever'] as const;
 export type DeferMode = (typeof DEFER_MODES)[number];
 
-const DEFER_ID = /^(pr|ticket|repo):[A-Za-z0-9._#:-]{1,120}$/;
+const DEFER_ID = /^(pr|ticket|repo):./s;
+const DEFER_ID_MAX = 200;
 const SIG = /^[0-9a-f]{6,40}$/;
 const OPENABLE_URLS = [
   /^https:\/\/github\.com\/[^\s]+$/,
@@ -177,8 +180,15 @@ const OPENABLE_URLS = [
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})/;
 const WEEK_DAYS = 7;
 
+/** Shape only: ids come from repo folder names (spaces, unicode) and are only ever JSON keys, never paths. */
 export const isDeferId = (value: unknown): value is string =>
-  typeof value === 'string' && DEFER_ID.test(value);
+  typeof value === 'string' &&
+  value.length <= DEFER_ID_MAX &&
+  DEFER_ID.test(value) &&
+  ![...value].some((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code < 32 || code === 127;
+  });
 
 export const isDeferMode = (value: unknown): value is DeferMode =>
   DEFER_MODES.some((mode) => mode === value);
@@ -205,6 +215,7 @@ const itemsOf = (value: unknown): BriefItem[] =>
                 text: entry.text,
                 url: text(entry.url),
                 age: typeof entry.age === 'number' && Number.isFinite(entry.age) ? entry.age : 0,
+                section: entry.section === 'inflight' ? ('inflight' as const) : ('needs' as const),
               },
             ]
           : [],
@@ -248,10 +259,11 @@ const deferredMap = (raw: string | null) => {
   return isObject(map) ? map : {};
 };
 
+const byAge = (items: BriefItem[]) => [...items].sort((a, b) => b.age - a.age);
+
 /**
  * Re-applies deferred.json live, so a Defer or Undefer shows without a rerun (AC63). A run-time deferred item that
- * is no longer hidden goes back under Needs you: the run didn't record its section, and an item the user just
- * asked to see again belongs at the top.
+ * is no longer hidden goes back to the section the run put it in, in the same oldest-first order.
  */
 export const applyDeferrals = (
   sections: BriefSections,
@@ -262,9 +274,10 @@ export const applyDeferrals = (
   const hidden = (item: BriefItem) =>
     isDeferred(item, Object.hasOwn(map, item.id) ? map[item.id] : undefined, now);
   const restored = sections.deferred.filter((item) => !hidden(item));
+  const back = (name: BriefItem['section']) => restored.filter((item) => item.section === name);
   return {
-    needs: [...sections.needs.filter((item) => !hidden(item)), ...restored],
-    inflight: sections.inflight.filter((item) => !hidden(item)),
+    needs: byAge([...sections.needs.filter((item) => !hidden(item)), ...back('needs')]),
+    inflight: byAge([...sections.inflight.filter((item) => !hidden(item)), ...back('inflight')]),
     more: sections.more,
     deferred: [
       ...sections.needs.filter(hidden),

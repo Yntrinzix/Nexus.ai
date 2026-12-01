@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,6 +253,26 @@ describe('readBrief sections', () => {
 });
 
 describe('setDeferral / clearDeferral', () => {
+  it('AC61: an unreadable deferred.json is never overwritten', async () => {
+    const home = await aiHome({ 'deferred.json': '{"pr:a#1":{"mode":"forever"}}' });
+    const file = join(home, 'Briefs', 'deferred.json');
+    chmodSync(file, 0o000);
+    try {
+      expect(await setDeferral(home, 'pr:a#2', 'forever', null, TUESDAY_9AM)).toBe('error');
+    } finally {
+      chmodSync(file, 0o600);
+    }
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ 'pr:a#1': { mode: 'forever' } });
+  });
+
+  it('AC63: deferrals made at the same moment are all kept', async () => {
+    const home = await aiHome();
+    const ids = ['pr:a#1', 'pr:a#2', 'pr:a#3', 'ticket:MCS27-3'];
+    await Promise.all(ids.map((id) => setDeferral(home, id, 'forever', null, TUESDAY_9AM)));
+    const saved = JSON.parse(readFileSync(join(home, 'Briefs', 'deferred.json'), 'utf8'));
+    expect(Object.keys(saved).sort()).toEqual([...ids].sort());
+  });
+
   it('AC63: Defer for a week hides the item immediately and writes until = today+7', async () => {
     const home = await briefHome();
     const onUpdate = vi.fn();
@@ -304,7 +324,7 @@ describe('setDeferral / clearDeferral', () => {
 
   it.each([
     ['job:x', 'forever', null],
-    ['pr:a b', 'forever', null],
+    ['pr:a\nb', 'forever', null],
     [42, 'forever', null],
     ['pr:nexus#12', 'snooze', null],
     ['pr:nexus#12', undefined, null],

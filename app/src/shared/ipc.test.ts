@@ -600,7 +600,7 @@ describe('brief handlers', () => {
 
   it.each([
     ['job:x', 'forever', null],
-    ['pr:a b', 'week', null],
+    ['pr:a\nb', 'week', null],
     [{}, 'forever', null],
     ['pr:a#1', 'snooze', null],
     ['pr:a#1', 'change', undefined],

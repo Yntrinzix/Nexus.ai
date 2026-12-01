@@ -87,11 +87,34 @@ export const readBrief = async (aiHome: string, now: Date): Promise<BriefPush> =
   return { brief, state: briefState(now, brief), provider };
 };
 
+/** The file's text, null only when it doesn't exist; any other read error throws, so it's never overwritten. */
+const readExisting = async (path: string) => {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+};
+
+let rewrites: Promise<unknown> = Promise.resolve();
+
 /**
  * Rewrites a Briefs file from its current text; tmp + rename so run.py never reads half a file. `update` returning
  * null means the existing file is malformed: leave it for a human rather than drop its keys.
  */
-const rewrite = async (
+const rewrite = (
+  aiHome: string,
+  name: string,
+  update: (raw: string | null) => string | null,
+): Promise<'saved' | 'error'> => {
+  // One at a time: two quick Defers would otherwise both read the old file and the last rename would win
+  const next = rewrites.then(() => rewriteNow(aiHome, name, update));
+  rewrites = next.catch(() => {});
+  return next;
+};
+
+const rewriteNow = async (
   aiHome: string,
   name: string,
   update: (raw: string | null) => string | null,
@@ -100,7 +123,7 @@ const rewrite = async (
   const tmp = join(dir, `.${name}.${randomUUID()}.tmp`);
   try {
     await mkdir(dir, { recursive: true });
-    const next = update(await readText(join(dir, name)));
+    const next = update(await readExisting(join(dir, name)));
     if (next === null) return 'error';
     await writeFile(tmp, next, { mode: 0o600 });
     await rename(tmp, join(dir, name));

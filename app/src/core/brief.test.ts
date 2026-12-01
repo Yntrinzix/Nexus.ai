@@ -220,6 +220,7 @@ const item = (over: Partial<BriefItem> = {}): BriefItem => ({
   text: 'nexus PR #12 · waiting on your review',
   url: 'https://github.com/acme/nexus/pull/12',
   age: 2,
+  section: 'needs',
   ...over,
 });
 
@@ -262,7 +263,18 @@ describe('parseSections', () => {
       more: 'many',
     });
     expect(parseSections(raw)).toEqual({
-      needs: [{ id: 'pr:a#2', sig: '', client: '', ticket: '', text: 'ok', url: '', age: 0 }],
+      needs: [
+        {
+          id: 'pr:a#2',
+          sig: '',
+          client: '',
+          ticket: '',
+          text: 'ok',
+          url: '',
+          age: 0,
+          section: 'needs',
+        },
+      ],
       inflight: [],
       more: 0,
       deferred: [],
@@ -314,11 +326,25 @@ describe('applyDeferrals', () => {
     expect(view.deferred.map((i) => i.id)).toEqual(['pr:nexus#12', 'ticket:MCS27-3']);
   });
 
-  it('AC63: a run-time deferred item no longer hidden is restored under needs', () => {
-    const old = item({ id: 'repo:old', text: 'old repo' });
-    const view = applyDeferrals(sectionsOf({ deferred: [old] }), '{}', TODAY);
-    expect(view.needs.map((i) => i.id)).toEqual(['pr:nexus#12', 'repo:old']);
+  it('AC63: an undeferred item goes back to the section it came from, in age order', () => {
+    const oldNeed = item({ id: 'repo:old', text: 'old repo', age: 9, section: 'needs' });
+    const pr = item({ id: 'pr:nexus#4', text: 'awaiting review', age: 1, section: 'inflight' });
+    const view = applyDeferrals(sectionsOf({ deferred: [oldNeed, pr] }), '{}', TODAY);
+    expect(view.needs.map((i) => i.id)).toEqual(['repo:old', 'pr:nexus#12']);
+    expect(view.inflight.map((i) => i.id)).toContain('pr:nexus#4');
     expect(view.deferred).toEqual([]);
+  });
+
+  it('AC62: parseSections keeps the section, defaulting to needs', () => {
+    const raw = JSON.stringify({
+      needs: [],
+      inflight: [],
+      deferred: [
+        { id: 'pr:a#1', text: 'x', section: 'inflight' },
+        { id: 'pr:a#2', text: 'y', section: 'bogus' },
+      ],
+    });
+    expect(parseSections(raw)?.deferred.map((i) => i.section)).toEqual(['inflight', 'needs']);
   });
 
   it('AC61: an expired week or changed sig keeps the item visible', () => {
@@ -382,20 +408,28 @@ describe('withDeferral / withoutDeferral', () => {
 });
 
 describe('defer validation', () => {
-  it.each(['pr:nexus#12', 'ticket:MCS27-3', 'repo:zespri-mcs-ui', 'repo:nexus:verify'])(
-    'AC63: %s is a valid id',
-    (id) => {
-      expect(isDeferId(id)).toBe(true);
-    },
-  );
+  it.each([
+    'pr:nexus#12',
+    'ticket:MCS27-3',
+    'repo:zespri-mcs-ui',
+    'repo:nexus:verify',
+    'repo:zespri-mcs-ui/feat-x',
+    'repo:My Repo',
+    'repo:café',
+    'repo:foo+bar',
+    'repo:x(1)',
+  ])('AC63: %s is a valid id', (id) => {
+    expect(isDeferId(id)).toBe(true);
+  });
 
   it.each([
     '',
     'pr:',
     'job:x',
-    'pr:a b',
-    'pr:../../etc',
-    `pr:${'a'.repeat(121)}`,
+    'pr:a\nb',
+    'pr:a\u0000b',
+    'repo:tab\there',
+    `pr:${'a'.repeat(201)}`,
     1,
     null,
     '__proto__',
