@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import providers  # noqa: E402
+import view  # noqa: E402
 
 DEFAULT_REPO_CLIENTS = {"zespri-mcs-*": "Zespri", "qriousgpt": "Qrious", "nexus|agent-board|hand-swipe": "Personal"}
 DEFAULTS = {"provider": "none", "fallback": [], "timeout_s": 30, "ai_timeout_s": 180,
@@ -175,13 +176,15 @@ def summarise(facts, cfg, ai, runner=None):
     briefs = Path(ai) / "Briefs"
     briefs.mkdir(parents=True, exist_ok=True)
     runner = runner or providers.default_runner(str(briefs))
-    items = [i for s in facts.get("sources", []) for i in s.get("items", [])]
+    v = view.build(facts, stamp, view.load_deferred(ai))
 
     prev_date, prev = previous_facts(ai, today)
     unchanged = prev is not None and stable(prev) == stable(facts)
     used, text, failures = "none", "", []
     if not unchanged:
-        prompt = PROMPT % json.dumps(facts, indent=1)
+        # The view, not raw facts: smaller, and deferred items never reach the AI
+        sources = [{k: s.get(k) for k in ("name", "ok", "reason")} for s in facts.get("sources", [])]
+        prompt = PROMPT % json.dumps({"needs": v["needs"], "inflight": v["inflight"], "more": v["more"], "sources": sources}, indent=1)
         for p in chain(cfg):
             r = providers.call(p, prompt, runner, cfg.get("ai_timeout_s", 180))
             if r["ok"]:
@@ -195,7 +198,15 @@ def summarise(facts, cfg, ai, runner=None):
         out.append("")
     if unchanged:
         out += ["No changes since %s." % prev_date, ""]
-    out += [text if text else render_grouped(items), "", sources_line(facts), "", footer(used, failures)]
+    out += [text if text else view.render(v, facts), ""]
+    if text:
+        out += ["%d deferred" % len(v["deferred"]), ""]
+    out += [sources_line(facts), "", footer(used, failures)]
+
+    structured = dict(v, date=today, generated_at=stamp.isoformat(), provider=used)
+    jtmp = briefs / (".%s.brief.json.tmp" % today)
+    jtmp.write_text(json.dumps(structured, indent=1) + "\n")
+    os.replace(jtmp, briefs / ("%s.brief.json" % today))
 
     path = briefs / ("%s.md" % today)
     tmp = path.with_name("." + path.name + ".tmp")

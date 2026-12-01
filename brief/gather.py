@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jira  # noqa: E402
 import procs  # noqa: E402
 
 # Uppercase project key, so version-ish branches (node-22, vite-5) aren't read as tickets; stricter than handover.py
@@ -26,7 +27,6 @@ FIELD_MAX = 240  # progress.md fields can be paragraphs; the brief and the AI pr
 CLOSED = {"done", "cancelled", "canceled", "closed", "resolved", "rejected"}
 CMD_TIMEOUT = 10  # per command; each_repo stops starting repos at half the source budget, so it fits
 DEADLINE_SHARE = 0.5
-ADAPTERS = {}  # remote ticket systems, by `type`; v1 ships none (D1)
 
 
 def ai_home():
@@ -169,6 +169,23 @@ def repo_item(repo, source, **extra):
     return dict({"source": source, "repo": repo["name"], "worktree": repo["worktree"], "parent": repo["parent"]}, **extra)
 
 
+def age_days(ts):
+    return max(0, (now() - datetime.datetime.fromtimestamp(ts)).days)
+
+
+def last_change(path, porcelain):
+    """Age in days of the newest uncommitted edit, so a repo touched yesterday isn't nagged about (AC51)."""
+    newest = None
+    for line in porcelain.splitlines():
+        name = line[3:].split(" -> ")[-1].strip().strip('"')
+        try:
+            m = os.path.getmtime(os.path.join(path, name))
+        except OSError:
+            continue  # deleted files have no mtime
+        newest = m if newest is None else max(newest, m)
+    return age_days(newest) if newest is not None else 0
+
+
 def git_state(repo):
     rc, branch, err = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo["path"])
     if rc:
@@ -176,7 +193,11 @@ def git_state(repo):
     _, porcelain, _ = sh(["git", "status", "--porcelain"], repo["path"])
     rc, counts, _ = sh(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"], repo["path"])
     behind, ahead = (int(n) for n in counts.split()) if rc == 0 and len(counts.split()) == 2 else (None, None)
-    return repo_item(repo, "git", branch=branch, dirty=bool(porcelain), ahead=ahead, behind=behind)
+    _, head, _ = sh(["git", "rev-parse", "--short", "HEAD"], repo["path"])
+    rc, stamp, _ = sh(["git", "log", "-1", "--format=%ct"], repo["path"])
+    return repo_item(repo, "git", branch=branch, dirty=bool(porcelain), ahead=ahead, behind=behind, head=head,
+                     last_commit_days=age_days(int(stamp)) if rc == 0 and stamp.isdigit() else None,
+                     last_change_days=last_change(repo["path"], porcelain) if porcelain else None)
 
 
 def verify_state(repo):
@@ -191,14 +212,24 @@ def pr_state(repo):
     found = {}
     for role, query in (("yours", "author:@me"), ("review requested", "review-requested:@me")):
         rc, out, err = sh(["gh", "pr", "list", "--state", "open", "--search", query, "--limit", "50",
-                           "--json", "number,title,headRefName,url,reviewDecision"], repo["path"])
+                           "--json", "number,title,headRefName,url,reviewDecision,updatedAt"], repo["path"])
         if rc:
             raise RuntimeError(err.splitlines()[0] if err else "gh failed")
         for p in json.loads(out or "[]"):
             found.setdefault(p.get("number"), repo_item(
                 repo, "pr", branch=p.get("headRefName", ""), number=p.get("number"), title=cap(p.get("title", "")),
-                url=p.get("url", ""), review=p.get("reviewDecision") or "", role=role))
+                url=p.get("url", ""), review=p.get("reviewDecision") or "", role=role, updated_at=p.get("updatedAt", "")))
     return list(found.values())
+
+
+def jira_source(entry):
+    def fn(cfg):
+        keys = [i["path"].split(os.sep)[-2] for i in source_progress(cfg)]  # open tickets in my notes
+        return jira.fetch(entry, keys)
+    return fn
+
+
+ADAPTERS = {"jira": jira_source}  # remote ticket systems, by `type`
 
 
 def unsupported(entry):
@@ -266,9 +297,11 @@ def attribute(item, cfg):
     if not client:
         name = item.get("parent") if item.get("worktree") else item.get("repo")
         client = client_for_repo(name, cfg.get("repo_clients")) if name else None
+    client = client or (item.get("client") if item.get("client") not in (None, "", "Unassigned") else None)
     if not ticket:
         m = TICKET.search(item.get("branch") or "")
         ticket = m.group(1) if m else None
+    ticket = ticket or (item.get("ticket") if item.get("ticket") not in (None, "", "No ticket") else None)
     item["client"] = client or "Unassigned"
     item["ticket"] = ticket or "No ticket"
     return item
