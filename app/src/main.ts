@@ -1,9 +1,14 @@
-import { appendFile, mkdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
+  clipboard,
+  dialog,
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
@@ -18,8 +23,15 @@ import {
 } from 'electron';
 import { type DismissKey, derive, effectiveState, expireDismissals } from './core/board';
 import { loadConfig } from './core/config';
+import { mergeRecords } from './core/discover';
+import { docLinks } from './core/docs';
+import { type SessionFacts, unsavedWarning } from './core/facts';
+import { branchesOf, type Ledger, parseLedger, prune, remember, sameLedger } from './core/lineage';
 import type { SessionRecord } from './core/record';
 import { NotifyScheduler } from './core/scheduler';
+import { createDiscovery } from './discovery';
+import { createDocs } from './docs';
+import { createFacts } from './facts';
 import {
   defaultSettings,
   readSettings,
@@ -40,14 +52,20 @@ import {
   trayTitle,
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
+import { closeTerminalTab } from './terminal/close-tab';
+import { openTerminalWindow } from './terminal/open-window';
+import { AGENT_NAME } from './view';
 import { createWatcher, type WatcherUpdate } from './watcher';
 
 const DUE_TICK_MS = 500;
-const AGE_TICK_MS = 30_000;
+// Often enough that "thinking 12s" counts visibly; a push is a few KB.
+const AGE_TICK_MS = 5_000;
+const DISCOVERY_MS = 30_000;
 const BOUNDS_DEBOUNCE_MS = 500;
 const DEFAULT_SIZE = { width: 420, height: 560 };
 const INDEX_FILE = path.join(__dirname, 'index.html');
 const INDEX_URL = pathToFileURL(INDEX_FILE).href;
+const HELP_FILE = path.join(__dirname, 'help.html');
 
 const log = (event: string, detail: Record<string, unknown> = {}) => {
   const line = `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}\n`;
@@ -66,18 +84,29 @@ const notifying = new Set<string>();
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 let win: BrowserWindow | null = null;
+let helpWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let trayMenu: Menu | null = null;
 let isQuitting = false;
 let settings: Settings = defaultSettings();
 let firstRun = false;
 let records = new Map<string, SessionRecord>();
+let hooked: SessionRecord[] = [];
+let discovered: SessionRecord[] = [];
+let discoveredOnce = false;
+let facts: ReadonlyMap<string, SessionFacts> = new Map();
+let ledger: Ledger = {};
+const ledgerFile = () => path.join(config.home, 'lineage.json');
+const sessionDocs = createDocs();
+const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
 let goneIds: ReadonlySet<string> = new Set();
 let seeded = false;
 let resumeScan = false;
 let timers: NodeJS.Timeout[] = [];
 let flushBounds = () => {};
 let stopWatcher = () => {};
+/** Liveness sweep + process scan now, instead of waiting up to 30 s. */
+let rescan = () => {};
 
 const settingsView = (): SettingsView => ({
   keepOnTop: settings.keepOnTop,
@@ -98,11 +127,36 @@ const snapshot = () =>
     staleMs: config.staleMs,
     dismissed: settings.dismissed,
     goneIds,
+    facts,
+    lineage: ledger,
   });
 
 const showWindow = () => {
   win?.show();
   win?.focus();
+};
+
+// Static page, no preload and no IPC: it can't reach the board's handlers.
+const showHelp = () => {
+  if (helpWin && !helpWin.isDestroyed()) {
+    helpWin.show();
+    helpWin.focus();
+    return;
+  }
+  helpWin = new BrowserWindow({
+    width: 760,
+    height: 820,
+    minWidth: 420,
+    minHeight: 320,
+    title: 'Nexus Help',
+    show: false,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  helpWin.once('ready-to-show', () => helpWin?.show());
+  helpWin.on('closed', () => {
+    helpWin = null;
+  });
+  void helpWin.loadFile(HELP_FILE);
 };
 
 const toggleSetting = (key: SettingKey, value: boolean) => {
@@ -150,10 +204,15 @@ const buildMenus = () => {
       { role: 'editMenu' },
       ...devTools,
       { role: 'windowMenu' },
+      {
+        role: 'help',
+        submenu: [{ label: 'Nexus Help', accelerator: 'Cmd+?', click: showHelp }],
+      },
     ]),
   );
   trayMenu = Menu.buildFromTemplate([
     { label: 'Show Nexus', click: showWindow },
+    { label: 'Nexus Help', click: showHelp },
     keepOnTop,
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
@@ -251,15 +310,73 @@ const observe = (initial: boolean) => {
   for (const id of scheduler.closeIds()) closeNotification(id, 'left-needs-you');
 };
 
-const onUpdate = (update: WatcherUpdate) => {
-  records = new Map(update.records.map((record) => [record.sessionId, record]));
-  goneIds = update.goneIds;
+const loadLedger = () => {
+  try {
+    ledger = parseLedger(readFileSync(ledgerFile(), 'utf8'));
+  } catch {
+    ledger = {};
+  }
+};
+
+/** Private, atomic, and only when an entry really changed (not just its last-seen time). */
+const saveLedger = (next: Ledger) => {
+  const changed = !sameLedger(ledger, next);
+  ledger = next;
+  if (!changed) return;
+  const tmp = `${ledgerFile()}.tmp`;
+  void writeFile(tmp, JSON.stringify(prune(next)), { mode: 0o600 })
+    .then(() => rename(tmp, ledgerFile()))
+    .catch((error: unknown) => log('lineage.write-failed', { error: String(error) }));
+};
+
+/** Archangel's own titles win, so search, sort, dialogs, the ledger and "(cont.)" all use them. */
+const withTitles = (list: SessionRecord[]) =>
+  list.map((record) => {
+    const title = settings.titles[record.sessionId];
+    return title ? { ...record, title, customTitle: true } : record;
+  });
+
+const MAX_TITLES = 500;
+
+const renameSession = (id: string, title: string) => {
+  const { [id]: _old, ...rest } = settings.titles;
+  const titles = title ? { ...rest, [id]: title } : rest;
+  // Keep the newest names; a very old renamed session just falls back to its automatic title.
+  const kept = Object.fromEntries(Object.entries(titles).slice(-MAX_TITLES));
+  settings = { ...settings, titles: kept };
+  saveSettings();
+  applyRecords();
+  render();
+};
+
+const applyRecords = () => {
+  const merged = withTitles(mergeRecords(hooked, discovered, goneIds));
+  records = new Map(merged.map((record) => [record.sessionId, record]));
+  const now = Date.now();
+  saveLedger(merged.reduce((next, record) => remember(next, record, now), ledger));
   for (const id of notifications.keys())
     if (!records.has(id)) closeNotification(id, 'session-removed');
+};
+
+const onDiscovered = (next: SessionRecord[]) => {
+  discovered = next;
+  discoveredOnce = true;
+  applyRecords();
+  // Before the first hook scan, a push would show every session as state unknown.
+  if (seeded) render();
+};
+
+const onUpdate = (update: WatcherUpdate) => {
+  hooked = update.records;
+  goneIds = update.goneIds;
+  applyRecords();
 
   // An empty update usually means the sessions dir is missing or unmounted: keep dismissals.
+  // Before the first discovery scan, process-only sessions would look gone too.
   const dismissed =
-    records.size > 0 ? expireDismissals(settings.dismissed, records.values()) : settings.dismissed;
+    hooked.length > 0 && discoveredOnce
+      ? expireDismissals(settings.dismissed, records.values())
+      : settings.dismissed;
   if (Object.keys(dismissed).length !== Object.keys(settings.dismissed).length) {
     settings = { ...settings, dismissed };
     saveSettings();
@@ -282,13 +399,92 @@ const handlers = createIpcHandlers({
   isGone: (id) => goneIds.has(id),
   focus: async (tty) => {
     const result = await adapter.focus(tty);
-    if (result === 'denied') log('focus.denied');
+    log('focus.result', { tty, result });
     render();
     return result;
   },
   dismiss,
   settings: settingsView,
   setSetting: toggleSetting,
+  copy: (text) => clipboard.writeText(text),
+  confirmClose: async (record) => {
+    const options = {
+      type: 'warning' as const,
+      buttons: ['Close Terminal', 'Hide Card Only', 'Cancel'],
+      defaultId: 2,
+      cancelId: 2,
+      message: 'Close this terminal?',
+      detail: [
+        `${AGENT_NAME[record.agent] ?? record.agent}: ${record.title || record.sessionId.slice(0, 8)}`,
+        [record.repo, record.tty.replace('/dev/', '')].filter(Boolean).join(' · '),
+        '',
+        'This ends the session running in that Terminal tab. Anything unsaved in it is lost.',
+        ...[unsavedWarning(facts.get(record.sessionId))].filter(Boolean),
+      ].join('\n'),
+    };
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return response === 0 ? 'close' : response === 1 ? 'hide' : 'cancel';
+  },
+  // The harness's own handover, now rather than at session end; skipped quietly if it isn't installed.
+  writeHandover: (record) =>
+    new Promise((resolve) => {
+      if (!existsSync(HANDOVER_SCRIPT)) return resolve();
+      const child = execFile(
+        'python3',
+        [HANDOVER_SCRIPT, 'end', '--harness', record.agent],
+        { cwd: record.cwd, timeout: 20_000 },
+        (error) => {
+          log('handover.written', { id: record.sessionId, ok: !error });
+          resolve();
+        },
+      );
+      child.stdin?.end(JSON.stringify({ session_id: record.sessionId, cwd: record.cwd }));
+    }),
+  openCommand: async (command) => {
+    const result = await openTerminalWindow(command);
+    log('open.result', { result });
+    return result;
+  },
+  offerCloseOld: async (record) => {
+    const options = {
+      type: 'question' as const,
+      buttons: ['Close Previous Terminal', 'Keep It Open'],
+      defaultId: 0,
+      cancelId: 1,
+      message: 'New session started. Close the previous one?',
+      detail: [
+        `${AGENT_NAME[record.agent] ?? record.agent}: ${record.title || record.sessionId.slice(0, 8)}`,
+        'The new terminal shows it as its parent session, so you can reopen it any time.',
+        ...[unsavedWarning(facts.get(record.sessionId))].filter(Boolean),
+      ].join('\n'),
+    };
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return response === 0 ? 'close' : 'keep';
+  },
+  rename: renameSession,
+  listDocs: async (record) => docLinks(await sessionDocs.list(record), homedir(), Date.now()),
+  openDoc: async (id, path) => {
+    const result = await sessionDocs.open(id, path);
+    log('doc.open', { id, result });
+    return result;
+  },
+  branchName: (record) =>
+    `${record.title || record.sessionId.slice(0, 8)} (branch ${branchesOf(ledger, record.sessionId).length + 1})`,
+  parentOf: (id) => {
+    const parentId = records.get(id)?.previousSessionId ?? ledger[id]?.parentId;
+    const parent = parentId ? ledger[parentId] : undefined;
+    return parentId && parent ? { id: parentId, agent: parent.agent, cwd: parent.cwd } : undefined;
+  },
+  closeTty: async (tty) => {
+    const result = await closeTerminalTab(tty);
+    log('close.result', { tty, result });
+    rescan();
+    return result;
+  },
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -301,12 +497,37 @@ const registerIpc = () => {
   ipcMain.handle(CH.focus, (event, id: unknown) =>
     trusted(event) ? handlers.focusSession(id) : 'invalid',
   );
-  ipcMain.handle(CH.dismiss, (event, id: unknown) =>
-    trusted(event) ? handlers.dismissSession(id) : false,
+  ipcMain.handle(CH.close, (event, id: unknown) =>
+    trusted(event) ? handlers.closeSession(id) : 'invalid',
+  );
+  ipcMain.handle(CH.continue, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.continueSession(id);
+    rescan();
+    return reply;
+  });
+  ipcMain.handle(CH.rename, (event, id: unknown, title: unknown) =>
+    trusted(event) ? handlers.renameSession(id, title) : false,
+  );
+  ipcMain.handle(CH.branch, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.branchSession(id);
+    rescan();
+    return reply;
+  });
+  ipcMain.handle(CH.docs, (event, id: unknown) => (trusted(event) ? handlers.listDocs(id) : []));
+  ipcMain.handle(CH.openDoc, (event, id: unknown, path: unknown) =>
+    trusted(event) ? handlers.openDoc(id, path) : 'invalid',
+  );
+  ipcMain.handle(CH.openParent, (event, id: unknown) =>
+    trusted(event) ? handlers.openParent(id) : 'invalid',
   );
   ipcMain.handle(CH.getSettings, (event) => (trusted(event) ? handlers.getSettings() : null));
   ipcMain.handle(CH.setSetting, (event, key: unknown, value: unknown) =>
     trusted(event) ? handlers.setSetting(key, value) : false,
+  );
+  ipcMain.handle(CH.copyResume, (event, id: unknown) =>
+    trusted(event) ? handlers.copyResume(id) : '',
   );
   ipcMain.handle(CH.openAutomation, async (event) => {
     if (trusted(event)) await shell.openExternal(AUTOMATION_SETTINGS_URL);
@@ -332,6 +553,9 @@ const createWindow = () => {
     show: false,
     title: 'Nexus',
     alwaysOnTop: settings.keepOnTop,
+    // macOS otherwise spends the first click on an inactive window just activating it,
+    // so clicking a card from Terminal needed two clicks.
+    acceptFirstMouse: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -383,6 +607,7 @@ const createTray = () => {
 const start = () => {
   for (const warning of config.warnings) log('config.warning', { warning });
 
+  loadLedger();
   const loaded = readSettings(settingsFile());
   settings = loaded.settings;
   firstRun = loaded.firstRun;
@@ -403,6 +628,25 @@ const start = () => {
   watcher.start();
   stopWatcher = watcher.stop;
 
+  // Sessions started before the hooks were installed only show up as processes.
+  const discovery = createDiscovery();
+  const repoFacts = createFacts();
+  const discover = () =>
+    void discovery
+      .scan()
+      .then(onDiscovered)
+      .then(() => repoFacts.scan([...records.values()]))
+      .then((next) => {
+        facts = next;
+        render();
+      })
+      .catch((error: unknown) => log('discovery.failed', { error: String(error) }));
+  discover();
+  rescan = () => {
+    void watcher.sweep().catch((error: unknown) => log('sweep.failed', { error: String(error) }));
+    discover();
+  };
+
   timers = [
     setInterval(() => {
       for (const id of scheduler.due(Date.now())) {
@@ -410,6 +654,7 @@ const start = () => {
       }
     }, DUE_TICK_MS),
     setInterval(render, AGE_TICK_MS),
+    setInterval(discover, DISCOVERY_MS),
   ];
 
   // After wake, the first scan only seeds the scheduler (AC20).

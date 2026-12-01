@@ -112,3 +112,14 @@ describe('parseRecord', () => {
     expect(Number.isFinite(r?.updated)).toBe(true);
   });
 });
+
+describe('parseRecord stateSince', () => {
+  const base = { sessionId: 's', state: 'thinking', updated: 2 };
+  it('keeps a numeric stateSince', () => {
+    expect(parseRecord('s.json', JSON.stringify({ ...base, stateSince: 1 }))?.stateSince).toBe(1);
+  });
+  it.each(['"1"', 'null', '[]'])('drops a non-numeric stateSince %s', (value) => {
+    const text = JSON.stringify(base).replace('}', `,"stateSince":${value}}`);
+    expect(parseRecord('s.json', text)).not.toHaveProperty('stateSince');
+  });
+});

@@ -33,6 +33,17 @@ GENERIC_QUESTION = {"", "information requested"}
 SHELLS = {"sh", "bash", "zsh", "dash", "python", "python3", "env"}
 LOCK_MAX_AGE = 24 * 3600
 
+# Doc freshness: a tool event counts as a save only if a ~/.ai file it names changed just now. Reading a file
+# doesn't move its mtime, so reads never count. The window covers the tool's own run time.
+AI = Path(os.environ.get("NEXUS_AI_HOME") or Path.home() / ".ai")
+DOC_AREAS = (("knowledgeSavedAt", ("Knowledge",)), ("docsUpdatedAt", ("Tickets", "docs")))
+DOC_WINDOW_S = 15
+DOC_PATH = re.compile(
+    r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+)/(?:\.ai/(?:Knowledge|Tickets|docs)|\.snowflake/cortex/knowledge|\.copilot/knowledge)"
+    r"(?:/[^\s'\"`;|&<>()]*)?"
+)
+KNOWLEDGE_LINKS = (".snowflake/cortex/knowledge", ".copilot/knowledge")  # symlinks to ~/.ai/Knowledge
+
 
 def event_kind(event):
     """Normalise both agents' event names to one vocabulary."""
@@ -150,6 +161,104 @@ def tty_name(pid):
     return ttys(pid)[0]
 
 
+def tool_args(p):
+    """The tool's arguments as a dict, whichever way the agent sends them (same rules as guard.py)."""
+    args = field(p, "tool_input", "toolArgs") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {"command": args}
+    return args if isinstance(args, dict) else {}
+
+
+def doc_paths(p):
+    """Paths this tool event names: its file argument, and any ~/.ai path written into a shell command."""
+    args = tool_args(p)
+    paths = [str(args[k]) for k in ("file_path", "path", "filePath") if isinstance(args.get(k), str)]
+    command = str(args.get("command") or "")
+    # The configured ~/.ai may live elsewhere (NEXUS_AI_HOME), so match its absolute path too.
+    own = re.compile(re.escape(str(AI)) + r"(?:/[^\s'\"`;|&<>()]*)?")
+    return paths + DOC_PATH.findall(command) + own.findall(command)
+
+
+def doc_area(path):
+    """The record key a path under ~/.ai belongs to, or None."""
+    home = str(Path.home())
+    raw = re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/)", home, path.strip())
+    for link in KNOWLEDGE_LINKS:
+        raw = raw.replace("%s/%s" % (home, link), str(AI / "Knowledge"))
+    try:
+        rel = Path(os.path.abspath(raw)).relative_to(AI)
+    except ValueError:
+        return None
+    if not rel.parts:
+        return None
+    for key, tops in DOC_AREAS:
+        if rel.parts[0] in tops:
+            return key
+    return None
+
+
+DOCS_MAX = 40
+
+
+def resolve_doc(path):
+    """Absolute path of a ~/.ai doc as written in a tool event (symlinks and ~/$HOME expanded)."""
+    home = str(Path.home())
+    raw = re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/)", home, path.strip())
+    for link in KNOWLEDGE_LINKS:
+        raw = raw.replace("%s/%s" % (home, link), str(AI / "Knowledge"))
+    return os.path.abspath(raw)
+
+
+def doc_touches(p, now, mtime=lambda path: os.stat(path).st_mtime):
+    """(.md path, "wrote"|"read") for each ~/.ai doc this event names that exists; changed just now = wrote."""
+    touches = []
+    for path in doc_paths(p):
+        if not doc_area(path):
+            continue
+        full = resolve_doc(path)
+        if not full.endswith(".md") or any(t[0] == full for t in touches):
+            continue
+        try:
+            changed = mtime(full)
+        except (OSError, ValueError):
+            continue
+        touches.append((full, "wrote" if changed * 1000 >= now - DOC_WINDOW_S * 1000 else "read"))
+    return touches
+
+
+def remember_docs(docs, touches, now):
+    """Newest first, one entry per path; a write is never downgraded to a read."""
+    old = {d.get("path"): d for d in docs if isinstance(d, dict) and isinstance(d.get("path"), str)}
+    for path, kind in touches:
+        prev = old.pop(path, None)
+        if prev and prev.get("kind") == "wrote":
+            kind = "wrote"
+        old[path] = {"path": path, "kind": kind, "at": now}
+    return sorted(old.values(), key=lambda d: -int(d.get("at") or 0))[:DOCS_MAX]
+
+
+def doc_stamps(p, now, mtime=lambda path: os.stat(path).st_mtime):
+    """Record keys to stamp with `now` (ms) for ~/.ai files this event changed within the window."""
+    stamps = {}
+    tool = str(field(p, "tool_name", "toolName") or "").lower()
+    if "knowledge_add" in tool:  # Copilot's brain MCP writes ~/.ai/Knowledge itself
+        stamps["knowledgeSavedAt"] = now
+    for path in doc_paths(p):
+        key = doc_area(path)
+        if not key or key in stamps:
+            continue
+        try:
+            changed = mtime(os.path.expanduser(path.replace("${HOME}", "~").replace("$HOME", "~")))
+        except (OSError, ValueError):
+            continue
+        if changed * 1000 >= now - DOC_WINDOW_S * 1000:
+            stamps[key] = now
+    return stamps
+
+
 def apply(rec, kind, p, now):
     """Pure state transition: returns the new record, or None to remove it."""
     if kind == "end":
@@ -199,6 +308,8 @@ def apply(rec, kind, p, now):
         rec["state"] = "thinking" if kind == "tool" else "idle"
     if rec.get("state") != "needs-you":
         rec.pop("needsYouSince", None)
+    if rec.get("state") != state:  # only a real change restarts the clock, not every tool call
+        rec["stateSince"] = now
     rec["updated"] = now
     return rec
 
@@ -342,10 +453,26 @@ def main(argv):
             }
             if inner and inner != tty:  # informational: the nested pty the agent actually runs on
                 rec["innerTty"] = inner
+            parent = os.environ.get("NEXUS_PREVIOUS_SESSION", "")
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid:  # set by Nexus "Continue"
+                rec["previousSessionId"] = parent
+                if os.environ.get("NEXUS_LINK_KIND") == "branch":  # a branch, not a continuation
+                    rec["linkKind"] = "branch"
+                title = " ".join(os.environ.get("NEXUS_SESSION_TITLE", "").split())  # parent's, set by Nexus
+                if title:
+                    rec["title"] = redact(title)[:TITLE_MAX]
         new = apply(rec, kind, p, now)
         if new is None:
             forget(path)
             return
+        if kind == "tool":
+            try:
+                new.update(doc_stamps(p, now))
+                touches = doc_touches(p, now)
+                if touches:
+                    new["docs"] = remember_docs(new.get("docs") or [], touches, now)
+            except Exception:  # freshness is a nicety; never lose the state update over it
+                pass
         tmp = SESSIONS / (".%s.tmp" % sid)
         with os.fdopen(open_private(tmp, os.O_WRONLY | os.O_TRUNC), "w", encoding="utf-8") as t:
             t.write(json.dumps(new, ensure_ascii=False))

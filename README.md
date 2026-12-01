@@ -1,19 +1,23 @@
 # Nexus
 
-Nexus is a small macOS app that shows every Copilot CLI and Cortex Code session running in your Terminal tabs, and which ones are waiting for you. A hook in each agent writes one status file per session to `~/.nexus/sessions`; the app watches that folder, shows a Dock badge and a menu bar count for sessions that need you, sends a notification when one starts waiting, and focuses the right Terminal tab when you click a row or the notification.
+Nexus is a small macOS app that shows every Copilot CLI and Cortex Code session running in your Terminal tabs, and which ones are waiting for you. A hook in each agent writes one status file per session to `~/.nexus/sessions`; the app watches that folder, shows a Dock badge and a menu bar count for sessions that need you, sends a notification when one starts waiting, and focuses the right Terminal tab when you click a card or the notification.
+
+Sessions without a hook (started before the hooks were installed) are found from running processes every 30 seconds. They show as **Running** with their topic and folder, and clicking them still opens their tab, but Nexus can't tell when they're waiting for you until they're restarted. A Cortex session matched by folder and start time is marked **best guess**.
 
 ## Install on a new Mac
 
+On a machine restored with the harness, `~/.ai/harness/bootstrap.sh` does this for you (see `~/.ai/harness/SETUP.md`). By hand:
+
 ```sh
-git clone <repo-url> nexus && cd nexus
+gh repo clone Yntrinzix/nexus ~/Projects/nexus && cd ~/Projects/nexus
 python3 install.py            # adds the hooks; --dry-run shows the changes first
 cd app && npm ci && npm run app
 ```
 
-- `install.py` writes `~/.copilot/hooks/nexus.json` for Copilot and appends Nexus entries to `~/.snowflake/cortex/hooks.json` for Cortex (a timestamped backup is written first). Re-running is safe. New agent sessions pick up the hooks; restart any that were already open.
+- `install.py` writes `~/.copilot/hooks/nexus.json` for Copilot and appends Nexus entries to `~/.snowflake/cortex/hooks.json` for Cortex (a timestamped backup is written first). Re-running is safe. New agent sessions pick up the hooks; ones that were already open still show up (from their processes) but only report waiting once restarted. **Copy resume** on a card copies the command that reopens it.
 - `npm run app` builds `app/dist/mac-arm64/Nexus.app` and opens it.
 - Allow notifications: System Settings > Notifications > Nexus. macOS doesn't prompt for this, and notifications sent before you allow it are dropped silently (the Dock badge needs it too). Nexus shows this hint on first launch.
-- The first time you click a row, macOS asks whether Nexus may control Terminal. Click OK. That permission is what lets Nexus switch tabs.
+- The first time you click a card, macOS asks whether Nexus may control Terminal. Click OK. That permission is what lets Nexus switch tabs.
 
 ## Configuration
 
@@ -38,7 +42,7 @@ Then delete `Nexus.app`.
 
 ## Troubleshooting
 
-- **Clicking a row does nothing, or a banner says Terminal access was denied.** Open System Settings > Privacy & Security > Automation and enable Terminal for Nexus. Rebuilding the app can reset this grant; to get the prompt again run `tccutil reset AppleEvents nz.archangel.nexus` and click a row.
+- **Clicking a card does nothing, or a banner says Terminal access was denied.** Open System Settings > Privacy & Security > Automation and enable Terminal for Nexus. Rebuilding the app can reset this grant; to get the prompt again run `tccutil reset AppleEvents nz.archangel.nexus` and click a card.
 - **No notifications or Dock badge after a rebuild.** Each ad-hoc signed rebuild can reset the notification permission too. `~/Library/Logs/Nexus/main.log` shows `notification.failed … not allowed`. Re-enable it in System Settings > Notifications > Nexus.
 - **No menu bar count.** On MacBooks with a notch the icon can be hidden behind it. Use the Dock icon, or the Nexus menu (Show Nexus, Cmd+0).
 - **Kiro (`kiro-cli-term`) and other wrappers that open their own pty** are handled: the hook records the outer tab's tty, which is the one Terminal knows.

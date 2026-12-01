@@ -146,6 +146,98 @@ describe('sortRows (AC7)', () => {
   });
 });
 
+describe('relativeAge: time in state', () => {
+  it('thinking shows how long since the turn began, not the last tool call', () => {
+    const r = rec('a', { state: 'thinking', stateSince: NOW - 12 * MIN, updated: NOW - MIN });
+    expect(relativeAge(r, NOW)).toBe('thinking 12m');
+  });
+
+  it('rows carry the in-state duration only while live waiting or thinking', () => {
+    const settings = { staleMs: 30 * MIN, dismissed: {}, goneIds: new Set<string>() };
+    const rows = derive(
+      [
+        rec('t', { state: 'thinking', stateSince: NOW - 2 * MIN, updated: NOW }),
+        needs('w', NOW - 5 * MIN, { updated: NOW }),
+        rec('d', { state: 'done', updated: NOW - MIN }),
+        rec('o', { state: 'thinking', updated: NOW }),
+      ],
+      NOW,
+      settings,
+    ).rows;
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row.inState]));
+    expect(byId).toEqual({ t: '2m', w: '5m', d: '', o: '' });
+    const gone = derive([needs('w', NOW - 5 * MIN)], NOW, { ...settings, goneIds: new Set(['w']) });
+    expect(gone.rows[0]?.inState).toBe('');
+  });
+
+  it('rows carry doc-save ages and scanned facts', () => {
+    const facts = {
+      uncommitted: 1,
+      unpushed: 0,
+      verifiedAt: NOW - 3 * MIN,
+      inRepo: true,
+      ticket: null,
+      context: null,
+    };
+    const [row] = derive([rec('a', { knowledgeSavedAt: NOW - 4 * MIN, updated: NOW })], NOW, {
+      staleMs: 30 * MIN,
+      dismissed: {},
+      goneIds: new Set(),
+      facts: new Map([['a', facts]]),
+    }).rows;
+    expect(row).toMatchObject({ knowledgeAgo: '4m', docsAgo: '', verifiedAgo: '3m', facts });
+    const [bare] = derive([rec('b')], NOW, {
+      staleMs: 30 * MIN,
+      dismissed: {},
+      goneIds: new Set(),
+    }).rows;
+    expect(bare).toMatchObject({ facts: null, verifiedAgo: '' });
+  });
+
+  it('rows show parent, chain, continued-in and whether the parent is still open', () => {
+    const lineage = {
+      gp: { agent: 'cortex', title: 'Grandparent', cwd: '/r', seen: 1 },
+      p: { agent: 'cortex', title: 'Parent', cwd: '/r', parentId: 'gp', seen: 2 },
+      c: { agent: 'cortex', title: 'Child', cwd: '/r', parentId: 'p', seen: 3 },
+    };
+    const settings = { staleMs: 30 * MIN, dismissed: {}, goneIds: new Set<string>(), lineage };
+    const rows = derive([rec('c', { previousSessionId: 'p' }), rec('p')], NOW, settings).rows;
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    expect(byId.c).toMatchObject({
+      parent: { id: 'p', label: 'Parent', open: true, kind: 'continue' },
+      ancestors: ['Grandparent'],
+      continuedIn: '',
+    });
+    expect(byId.p).toMatchObject({ continuedIn: 'Child' });
+    const closed = derive([rec('c')], NOW, settings).rows[0];
+    expect(closed?.parent).toEqual({ id: 'p', label: 'Parent', open: false, kind: 'continue' });
+  });
+
+  it('under a minute counts seconds, never "0m"', () => {
+    const r = rec('a', { state: 'thinking', stateSince: NOW - 12_000, updated: NOW });
+    expect(relativeAge(r, NOW)).toBe('thinking 12s');
+    expect(relativeAge(rec('b', { state: 'done', updated: NOW + 5_000 }), NOW)).toBe('0s ago');
+  });
+
+  it('thinking without stateSince (older hook) falls back to "ago"', () => {
+    expect(relativeAge(rec('a', { state: 'thinking', updated: NOW - 2 * MIN }), NOW)).toBe(
+      '2m ago',
+    );
+  });
+
+  it('stale or gone thinking reads "ago"', () => {
+    const r = rec('a', { state: 'thinking', stateSince: NOW - 90 * MIN, updated: NOW - 40 * MIN });
+    expect(relativeAge(r, NOW, false, 'stale')).toBe('40m ago');
+    expect(relativeAge(r, NOW, true)).toBe('40m ago');
+  });
+
+  it('derive feeds the shown state through, so stale rows read "ago"', () => {
+    const r = rec('a', { state: 'thinking', stateSince: NOW - 90 * MIN, updated: NOW - 40 * MIN });
+    const [row] = derive([r], NOW, { staleMs: 30 * MIN, dismissed: {}, goneIds: new Set() }).rows;
+    expect(row?.age).toBe('40m ago');
+  });
+});
+
 describe('relativeAge / labels (AC6)', () => {
   // Risk: the user misjudges how long an agent has been waiting.
   it('AC6: needs-you shows "waiting Nm" from needsYouSince, not updated', () => {

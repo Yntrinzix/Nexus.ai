@@ -12,11 +12,29 @@ export interface SessionRecord {
   state: SessionState;
   waitingFor: string;
   needsYouSince?: number;
+  /** When the current state began; written by the hook only on a real state change. */
+  stateSince?: number;
+  /** Last time this session changed a file under ~/.ai/Knowledge (hook-observed). */
+  knowledgeSavedAt?: number;
+  /** Last time this session changed a file under ~/.ai/Tickets or ~/.ai/docs (hook-observed). */
+  docsUpdatedAt?: number;
+  /** The session this one continues, when started from Nexus's "Continue in new terminal". */
+  previousSessionId?: string;
+  /** `branch`: started from Nexus's Branch (parent's history recalled on demand), else a continuation. */
+  linkKind?: 'branch';
+  /** `.md` files under ~/.ai this session wrote or read, newest first (hook-observed). */
+  docs?: { path: string; kind: 'wrote' | 'read'; at: number }[];
+  /** Set by Nexus when the title is Archangel's own (never read from hook files). */
+  customTitle?: boolean;
   tty: string;
   termSessionId: string;
   pid?: number;
   started: number;
   updated: number;
+  /** Set only by process discovery; hook files never produce it. State is then unknown. */
+  source?: 'process';
+  /** Discovery matched the session by working directory and start time, not exactly. */
+  linkGuess?: boolean;
 }
 
 const TTY_PATTERN = /^\/dev\/ttys\d{1,4}$/;
@@ -39,6 +57,27 @@ const safeJson = (input: string): unknown => {
   }
 };
 
+const DOCS_MAX = 40;
+
+/** Absolute `.md` paths only, no `..`; anything malformed is dropped entry by entry. */
+const parseDocs = (value: unknown) =>
+  (Array.isArray(value) ? value : [])
+    .flatMap((entry) => {
+      if (!isObject(entry)) return [];
+      const path = text(entry.path);
+      const at = finiteNumber(entry.at);
+      const kind: 'wrote' | 'read' | undefined =
+        entry.kind === 'wrote' ? 'wrote' : entry.kind === 'read' ? 'read' : undefined;
+      return path.startsWith('/') &&
+        path.endsWith('.md') &&
+        !path.split('/').includes('..') &&
+        kind &&
+        at !== undefined
+        ? [{ path, kind, at }]
+        : [];
+    })
+    .slice(0, DOCS_MAX);
+
 /** Parses `<sessionId>.json` content. Returns null for anything that must not produce a row (AC3). */
 export const parseRecord = (name: string, input: string): SessionRecord | null => {
   const data = safeJson(input);
@@ -51,6 +90,12 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
   const tty = text(data.tty);
   const needsYouSince = finiteNumber(data.needsYouSince);
   const pid = finiteNumber(data.pid);
+  const stateSince = finiteNumber(data.stateSince);
+  const knowledgeSavedAt = finiteNumber(data.knowledgeSavedAt);
+  const docsUpdatedAt = finiteNumber(data.docsUpdatedAt);
+  const previousSessionId = text(data.previousSessionId);
+  const branch = data.linkKind === 'branch';
+  const docs = parseDocs(data.docs);
 
   return {
     agent: text(data.agent),
@@ -63,6 +108,13 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
     state: isState(state) ? state : 'idle',
     waitingFor: text(data.waitingFor),
     ...(needsYouSince === undefined ? {} : { needsYouSince }),
+    ...(stateSince === undefined ? {} : { stateSince }),
+    ...(knowledgeSavedAt === undefined ? {} : { knowledgeSavedAt }),
+    ...(docsUpdatedAt === undefined ? {} : { docsUpdatedAt }),
+    ...(docs.length ? { docs } : {}),
+    ...(/^[A-Za-z0-9._-]{1,128}$/.test(previousSessionId) && previousSessionId !== sessionId
+      ? { previousSessionId, ...(branch ? { linkKind: 'branch' as const } : {}) }
+      : {}),
     tty: TTY_PATTERN.test(tty) ? tty : '',
     termSessionId: text(data.termSessionId),
     ...(pid === undefined ? {} : { pid }),

@@ -1,15 +1,25 @@
 import { type DismissKey, dismissKey, type RowView } from '../core/board';
+import { resumeCommand } from '../core/discover';
+import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
 import type { FocusResult, Permission } from '../terminal/adapter';
+import { branchCommand, continueCommand, resumeCommandIn } from '../terminal/commands';
 
 /** Bundled into both main and the sandboxed preload, so it must stay free of Node and Electron. */
 export const CH = {
   sessions: 'sessions:update',
   focus: 'session:focus',
-  dismiss: 'session:dismiss',
   getSettings: 'settings:get',
   setSetting: 'settings:set',
   openAutomation: 'automation:open',
+  copyResume: 'session:copy-resume',
+  close: 'session:close',
+  continue: 'session:continue',
+  openParent: 'session:open-parent',
+  rename: 'session:rename',
+  branch: 'session:branch',
+  docs: 'session:docs',
+  openDoc: 'session:open-doc',
 } as const;
 
 export const AUTOMATION_SETTINGS_URL =
@@ -37,8 +47,52 @@ export interface BoardPush {
 /** `invalid`: the argument failed validation and nothing happened (AC32). */
 export type FocusReply = FocusResult | 'invalid';
 
+/** ✕ on a card. `hidden`: dismissed only (asked for, or nothing live to close). */
+export type CloseReply =
+  | 'closed'
+  | 'hidden'
+  | 'cancelled'
+  | 'not-found'
+  | 'still-running'
+  | 'error'
+  | 'invalid';
+
+export type CloseChoice = 'close' | 'hide' | 'cancel';
+
+/** `opened`: new terminal, old one kept. `replaced`: new terminal, old one closed as offered. */
+export type ContinueReply = 'opened' | 'replaced' | 'denied' | 'error' | 'invalid';
+
+/** `opened`: a new branch session in a new window. */
+export type BranchReply = 'opened' | 'denied' | 'error' | 'invalid';
+
+export type OpenDocReply = 'opened' | 'not-listed' | 'missing' | 'no-vscode' | 'error' | 'invalid';
+
+/** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
+export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
+
+export interface ParentInfo {
+  agent: string;
+  cwd: string;
+}
+
 export const isSessionId = (value: unknown): value is string =>
   typeof value === 'string' && !value.startsWith('.') && /^[A-Za-z0-9._-]{1,128}$/.test(value);
+
+export const TITLE_MAX = 80;
+
+/**
+ * A card title typed by Archangel: one line, no control characters, at most TITLE_MAX characters.
+ * '' means "go back to the automatic title". null: not a string, so nothing changes.
+ */
+export const cleanTitle = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const flat = [...value]
+    .map((char) => (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [...flat].slice(0, TITLE_MAX).join('');
+};
 
 export const isSettingKey = (value: unknown): value is SettingKey =>
   SETTING_KEYS.some((key) => key === value);
@@ -82,6 +136,28 @@ export interface IpcDeps {
   dismiss: (id: string, key: DismissKey) => void;
   settings: () => SettingsView;
   setSetting: (key: SettingKey, value: boolean) => void;
+  copy?: (text: string) => void;
+  /** Native confirmation in main; the renderer never decides to close a tab. */
+  confirmClose?: (record: SessionRecord) => Promise<CloseChoice>;
+  closeTty?: (tty: string) => Promise<Exclude<CloseReply, 'hidden' | 'cancelled' | 'invalid'>>;
+  /** Writes the harness handover now (best effort). */
+  writeHandover?: (record: SessionRecord) => Promise<void>;
+  /** Opens a new Terminal window running a command main built itself. */
+  openCommand?: (command: string) => Promise<'opened' | 'denied' | 'error'>;
+  /** Asked after the new terminal opens; `close` ends the old one. */
+  offerCloseOld?: (record: SessionRecord) => Promise<'close' | 'keep'>;
+  /** The session's documents, grouped; main remembers what it listed. */
+  listDocs?: (record: SessionRecord) => Promise<DocLinkGroup[]>;
+  /** Opens one listed document in VS Code. */
+  openDoc?: (id: string, path: string) => Promise<OpenDocReply>;
+  /** "<title> (branch N)" for the next branch of a session. */
+  branchName?: (record: SessionRecord) => string;
+  /** The moment of branching; injectable for tests. */
+  now?: () => Date;
+  /** Saves or clears Archangel's own title for a session. */
+  rename?: (id: string, title: string) => void;
+  /** The ledger's parent of a session, with where it ran. */
+  parentOf?: (id: string) => (ParentInfo & { id: string }) | undefined;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -92,10 +168,96 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
     if (deps.isGone?.(record.sessionId)) return 'not-found';
     return record.tty ? deps.focus(record.tty) : 'not-found';
   },
-  dismissSession: (id: unknown): boolean => {
+  /** Main builds the command from its own record, so the renderer never chooses clipboard text. */
+  copyResume: (id: unknown): string => {
     const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record) return false;
-    deps.dismiss(record.sessionId, dismissKey(record));
+    const command =
+      record && !record.sessionId.startsWith('proc-')
+        ? resumeCommand(record.agent, record.sessionId)
+        : '';
+    if (command) deps.copy?.(command);
+    return command;
+  },
+  /**
+   * Asks, then closes the session's Terminal tab or just hides the card. A session that is gone
+   * or has no tab is hidden without asking: there is nothing to close, and its tty may now
+   * belong to an unrelated tab.
+   */
+  closeSession: async (id: unknown): Promise<CloseReply> => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    if (!record) return 'invalid';
+    const hide = (): CloseReply => {
+      deps.dismiss(record.sessionId, dismissKey(record));
+      return 'hidden';
+    };
+    if (!record.tty || deps.isGone?.(record.sessionId) || !deps.confirmClose || !deps.closeTty)
+      return hide();
+    const choice = await deps.confirmClose(record);
+    if (choice === 'cancel') return 'cancelled';
+    if (choice === 'hide') return hide();
+    return deps.closeTty(record.tty);
+  },
+  /** Writes a handover, opens the same agent in a new window pointed at it, then offers to close the old tab. */
+  continueSession: async (id: unknown): Promise<ContinueReply> => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+    const command = continueCommand(record.agent, record.cwd, record.sessionId, record.title);
+    if (!command) return 'invalid';
+    await deps.writeHandover?.(record);
+    const opened = await deps.openCommand(command);
+    if (opened !== 'opened') return opened;
+    const live = record.tty !== '' && !deps.isGone?.(record.sessionId);
+    if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
+    if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
+    return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';
+  },
+  /** The parent's tab if it's still open, else a new terminal resuming it where it ran. */
+  openParent: async (id: unknown): Promise<ParentReply> => {
+    const child = isSessionId(id) ? deps.record(id) : undefined;
+    if (!child) return 'invalid';
+    const parent = deps.parentOf?.(child.sessionId);
+    if (!parent) return 'unknown';
+    const live = deps.record(parent.id);
+    if (live?.tty && !deps.isGone?.(live.sessionId)) {
+      const result = await deps.focus(live.tty);
+      if (result === 'ok') return 'focused';
+      if (result === 'denied') return 'denied';
+    }
+    const command = resumeCommandIn(parent.agent, parent.cwd, parent.id);
+    if (!command || !deps.openCommand) return 'unknown';
+    const opened = await deps.openCommand(command);
+    return opened === 'opened' ? 'reopened' : opened;
+  },
+  /** A new session that starts small and recalls the parent's history only when asked. */
+  branchSession: async (id: unknown): Promise<BranchReply> => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+    const at = (deps.now?.() ?? new Date()).toISOString();
+    const name =
+      deps.branchName?.(record) ?? `${record.title || record.sessionId.slice(0, 8)} (branch)`;
+    const command = branchCommand(
+      record.agent,
+      record.cwd,
+      record.sessionId,
+      record.title,
+      at,
+      name,
+    );
+    return command ? deps.openCommand(command) : 'invalid';
+  },
+  listDocs: async (id: unknown): Promise<DocLinkGroup[]> => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    return record && deps.listDocs ? deps.listDocs(record) : [];
+  },
+  openDoc: async (id: unknown, path: unknown): Promise<OpenDocReply> => {
+    if (!isSessionId(id) || typeof path !== 'string' || !deps.openDoc) return 'invalid';
+    return deps.openDoc(id, path);
+  },
+  renameSession: (id: unknown, title: unknown): boolean => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    const clean = cleanTitle(title);
+    if (!record || clean === null || !deps.rename) return false;
+    deps.rename(record.sessionId, clean);
     return true;
   },
   getSettings: (): SettingsView => deps.settings(),

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Nexus Help</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="help bg-[radial-gradient(ellipse_at_top,_var(--color-muted)_0%,_transparent_60%)]">
+    <main class="mx-auto flex max-w-3xl flex-col gap-8 px-6 py-8 text-sm leading-relaxed text-foreground/90">
+      <header>
+        <h1 class="font-heading text-2xl font-semibold tracking-tight text-foreground">Nexus manual</h1>
+        <p class="mt-1 text-muted-foreground">
+          Nexus shows every Copilot CLI and Cortex Code session running in your Terminal tabs, tells
+          you which ones need you, and jumps to the right tab when you click.
+        </p>
+        <nav class="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Sections">
+          <a class="underline decoration-dotted hover:text-foreground" href="#board">The board</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#states">States</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#cards">Cards</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#alerts">Alerts</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#discovery">Older sessions</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#settings">Settings</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#keys">Keyboard</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#setup">Setup</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#trouble">Troubleshooting</a>
+          <a class="underline decoration-dotted hover:text-foreground" href="#privacy">Privacy</a>
+        </nav>
+      </header>
+
+      <section id="board" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">The board</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>Every session is shown in one list. Use the toolbar to narrow it down.</li>
+          <li>
+            <b>Search</b> matches every word you type against each card's title, repo, folder,
+            branch, ticket, agent, state and what it is waiting for. Case doesn't matter.
+            <b>Esc</b> clears it. Conversation text isn't searched: Nexus never reads it.
+          </li>
+          <li>
+            <b>Filters</b>: Waiting on you, Your turn, Thinking, Open (idle and Running) and Closed,
+            each with its count. Pick any mix; none picked shows everything. <b>Show all</b> clears
+            the search and filters.
+          </li>
+          <li>
+            <b>Sort</b>: Needs you first (longest-waiting, then errors, finished, thinking, idle),
+            Newest, Oldest, Title A–Z or Title Z–A. Untitled sessions go last.
+          </li>
+          <li>Sort and filters are remembered between launches; the search isn't.</li>
+          <li>
+            While the pointer is over the cards, they hold their place so nothing jumps under your
+            mouse, even if a card stops matching. Move away and the list updates. A session that
+            ends meanwhile stays greyed out with "process gone" until then.
+          </li>
+          <li>The window title shows how many need you, for example <b>(2) Nexus</b>.</li>
+        </ul>
+      </section>
+
+      <section id="states" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">States</h2>
+        <dl class="grid grid-cols-[9rem_1fr] gap-x-4 gap-y-1.5">
+          <dt class="font-medium text-amber-300">Waiting on you</dt>
+          <dd>The agent asked for permission or a question. It glows amber.</dd>
+          <dt class="font-medium text-emerald-300">Your turn</dt>
+          <dd>The agent finished its turn and is waiting for your next prompt.</dd>
+          <dt class="font-medium text-destructive">Error</dt>
+          <dd>The agent reported an error.</dd>
+          <dt class="font-medium text-violet-300">Thinking</dt>
+          <dd>The agent is working on your prompt.</dd>
+          <dt class="font-medium text-sky-300">Idle</dt>
+          <dd>Open, nothing happening.</dd>
+          <dt class="font-medium text-foreground/80">Running</dt>
+          <dd>Found from its process only, so its state is unknown (see Older sessions).</dd>
+          <dt class="font-medium text-muted-foreground">Closed</dt>
+          <dd>
+            Its process has exited and its tab is closed, or it has been thinking for 30 minutes
+            with no update (stale).
+          </dd>
+        </dl>
+      </section>
+
+      <section id="cards" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Cards</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>
+            Each card shows the agent, its state, the session's topic, what it is waiting for, the
+            ticket, the repo (hover it for the full folder), the branch and how long ago it changed.
+          </li>
+          <li>
+            Extra lines appear when there is something to say:
+            <ul class="mt-1 list-[circle] space-y-1 pl-5">
+              <li>
+                <b>Ticket</b> (when the branch names one): its <code class="font-mono text-xs">progress.md</code>
+                state, next step and last update. The date turns amber when it hasn't been updated in
+                over 14 days. This is the ticket's record, shared by every session on it.
+              </li>
+              <li>
+                <b>Repo</b>: <b>verified Xm ago</b> when <code class="font-mono text-xs">verify</code> passed
+                for the exact current commit and changes, else <b>not verified</b>; plus how many files
+                are <b>uncommitted</b> and commits <b>unpushed</b>. Shared by every session in that checkout.
+                Checked every 30 seconds.
+              </li>
+              <li>
+                <b>Knowledge / docs</b>: when <i>this session</i> last saved to
+                <code class="font-mono text-xs">~/.ai/Knowledge</code>, or updated
+                <code class="font-mono text-xs">~/.ai/Tickets</code> or
+                <code class="font-mono text-xs">~/.ai/docs</code>. Nexus sees the save itself, so a file
+                that was only read never counts. Hidden until the session saves something; Running
+                sessions can't show it.
+              </li>
+            </ul>
+          </li>
+          <li>
+            <b>Rename a card</b>: hover it and click the pencil next to the title. <b>Enter</b> or
+            clicking away saves, <b>Esc</b> cancels, and saving it empty goes back to the automatic
+            title. Your titles are kept by Nexus (agents never overwrite them), survive restarts, and
+            are used in search, sorting, parent links and the next continuation.
+          </li>
+          <li>
+            <b>Click a card</b> or <b>Open terminal</b> to bring its Terminal tab to the front, even
+            if that window is minimised or hidden. If the tab has gone, the card says
+            <b>Tab not found</b>.
+          </li>
+          <li>
+            <b>Context</b>: Cortex cards show how full the conversation is, for example
+            <b>context 72%</b>, live from Cortex's own session header (amber from 70%, red from 85%).
+            Copilot doesn't expose a token count, so its cards show <b>compacted N×</b> once it has
+            compacted the conversation.
+          </li>
+          <li>
+            <b>Continue in new terminal</b> appears once context reaches 70% (Cortex) or after the
+            first compaction (Copilot). It writes a handover now (the harness's own, the same one
+            written at session end), opens the same agent in a new Terminal window in the same
+            folder, and tells it which session it continues and how to read it. Nexus then asks
+            whether to close the previous terminal. Folders outside git get no handover file; the
+            new session still gets the previous session's id.
+          </li>
+          <li>
+            <b>Branch</b> (on every card, as often as you like) starts a new session from this one
+            <i>without</i> loading its history, to save tokens. The branch recalls the parent only when
+            needed (lazy recall):
+            <ul class="mt-1 list-[circle] space-y-1 pl-5">
+              <li>It first builds a short topic index from your messages in the parent.</li>
+              <li>
+                Before answering anything that may touch earlier work, or when you write
+                <b>from parent:</b>, it searches the parent and pulls only a few short excerpts.
+              </li>
+              <li>It says where it got them, and says "not found" rather than guessing.</li>
+              <li>It is pinned to the moment you branched: the parent's later messages don't leak in.</li>
+            </ul>
+            The parent keeps going, nothing is closed, and no handover is written. Branches are named
+            "&lt;title&gt; (branch N)"; the parent card lists them, and each branch shows
+            <b>Branched from</b>. Branches don't share what they learn with each other unless it is saved
+            to knowledge.
+          </li>
+          <li>
+            The new card shows <b>Parent session</b>. Click it to jump to the parent's terminal, or,
+            if that has closed, to reopen it with <code class="font-mono text-xs">--resume</code> in a
+            new window. Hover it to see earlier sessions in the chain. The old card shows
+            <b>Continued in</b>. Nexus keeps this chain in
+            <code class="font-mono text-xs">~/.nexus/lineage.json</code>, so it survives sessions closing
+            and Nexus restarting.
+          </li>
+          <li>
+            Closing a terminal whose repo has uncommitted files or unpushed commits says so in the
+            warning. They stay on disk; the note is there because the agent may be mid-change.
+          </li>
+          <li>
+            <b>Documents</b> (the page icon) lists the notes behind a session as links: what this
+            session wrote or read in <code class="font-mono text-xs">~/.ai</code>, its ticket's documents,
+            the handover for its branch, and uncommitted <code class="font-mono text-xs">.md</code> files in its
+            repo. Click one to open it in VS Code. Files under <code class="font-mono text-xs">~/.ai</code> open
+            as the Markdown preview, set by <code class="font-mono text-xs">~/.ai/.vscode/settings.json</code>;
+            use "Reopen Editor With… → Text Editor" to edit. Notes a session wrote or read before Nexus was
+            watching come from that session's own log (file paths only, nothing else is read), so they show
+            up even for sessions started before Nexus or before a restart. Only notes under Knowledge,
+            Tickets, docs and Forum are listed; skills, instructions and READMEs are left out.
+          </li>
+          <li>
+            <b>Copy resume</b> copies the command that reopens the session, for example
+            <code class="font-mono text-xs">copilot --resume=&lt;id&gt;</code> or
+            <code class="font-mono text-xs">cortex --resume &lt;id&gt;</code>.
+          </li>
+          <li>
+            <b>✕</b> on a live card asks <b>Close this terminal?</b>:
+            <ul class="mt-1 list-[circle] space-y-1 pl-5">
+              <li>
+                <b>Close Terminal</b> ends the session and closes its Terminal tab, the same as
+                closing the tab yourself. Anything unsaved in it is lost. If your Terminal profile
+                keeps closed tabs open, the empty tab's window is closed too when it is the only tab
+                in that window; otherwise the empty tab stays for you to close.
+              </li>
+              <li>
+                <b>Hide Card Only</b> leaves the terminal running and hides the card. It comes back by
+                itself when that session's state changes, for example when it next needs you. Hidden
+                cards stay hidden after Nexus restarts.
+              </li>
+              <li><b>Cancel</b> (or Esc) does nothing.</li>
+            </ul>
+          </li>
+          <li>
+            On a card whose session has ended, ✕ just hides it, without asking.
+          </li>
+          <li>
+            Closing a tab in Terminal removes its card within 30 seconds; closing it from Nexus
+            removes it straight away.
+          </li>
+        </ul>
+      </section>
+
+      <section id="alerts" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Alerts</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>
+            When a session starts waiting on you, Nexus sends a notification, unless you are already
+            looking at that tab. Clicking the notification opens the tab.
+          </li>
+          <li>
+            The notification clears itself once the session stops waiting. Sessions found only from
+            their process never notify.
+          </li>
+          <li>
+            The <b>Dock badge</b> and the <b>menu bar</b> count show how many sessions are waiting on
+            you. On a MacBook with a notch the menu bar item can be hidden; the Dock icon always works.
+          </li>
+        </ul>
+      </section>
+
+      <section id="discovery" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Older sessions</h2>
+        <p>
+          Agents load Nexus's hooks only when they start. Sessions started before the hooks were
+          installed don't report, so Nexus finds them from running processes every 30 seconds.
+        </p>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>They show as <b>Running</b>, with their topic, folder and branch when known.</li>
+          <li>Clicking them opens their tab, like any other card.</li>
+          <li>
+            Nexus can't tell when they are waiting on you. Restart them (Copy resume, quit, paste)
+            and they report fully from then on.
+          </li>
+          <li>
+            A Cortex session matched by its folder and start time is marked <b>best guess</b>: its
+            title may belong to another conversation in the same folder.
+          </li>
+        </ul>
+      </section>
+
+      <section id="settings" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Settings</h2>
+        <p>The two buttons at the top right, also in the Nexus menu:</p>
+        <ul class="list-disc space-y-1 pl-5">
+          <li><b>Keep on Top</b> (pin): keeps the Nexus window above other windows.</li>
+          <li>
+            <b>Show details in notifications</b> (eye): notifications include what the agent is
+            waiting for. Off by default, so prompt text stays off the lock screen.
+          </li>
+        </ul>
+        <p>Window position, size and these settings are remembered between launches.</p>
+      </section>
+
+      <section id="keys" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Keyboard</h2>
+        <dl class="grid grid-cols-[9rem_1fr] gap-x-4 gap-y-1.5">
+          <dt class="font-mono text-xs">⌘0</dt>
+          <dd>Show Nexus</dd>
+          <dt class="font-mono text-xs">⌘?</dt>
+          <dd>This manual</dd>
+          <dt class="font-mono text-xs">Tab / ⇧Tab</dt>
+          <dd>Move between the search, sort, filters, cards and their buttons</dd>
+          <dt class="font-mono text-xs">Enter</dt>
+          <dd>On a card: open its terminal. On ✕: close or hide it (asks first).</dd>
+          <dt class="font-mono text-xs">← →</dt>
+          <dd>Move between filter chips; Space or Enter toggles one</dd>
+          <dt class="font-mono text-xs">Esc</dt>
+          <dd>In the search box: clear it</dd>
+          <dt class="font-mono text-xs">⌘W</dt>
+          <dd>Close the window. Nexus keeps running in the Dock and menu bar.</dd>
+          <dt class="font-mono text-xs">⌘Q</dt>
+          <dd>Quit Nexus</dd>
+        </dl>
+      </section>
+
+      <section id="setup" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Setup</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>
+            Install the hooks once with
+            <code class="font-mono text-xs">python3 install.py</code> in the Nexus repo
+            (<code class="font-mono text-xs">--dry-run</code> previews,
+            <code class="font-mono text-xs">--uninstall</code> removes them). New sessions report
+            whether or not Nexus is open.
+          </li>
+          <li>
+            The first time you open a terminal from Nexus, macOS asks whether Nexus may control
+            Terminal. Click OK.
+          </li>
+          <li>Allow notifications in System Settings → Notifications → Nexus.</li>
+          <li>
+            Optional environment variables: <code class="font-mono text-xs">NEXUS_HOME</code>
+            (default <code class="font-mono text-xs">~/.nexus</code>),
+            <code class="font-mono text-xs">NEXUS_STALE_MIN</code> (default 30),
+            <code class="font-mono text-xs">NEXUS_REAP=0</code> keeps files of ended sessions,
+            <code class="font-mono text-xs">NEXUS_TAB_TITLE=0</code> stops the hook renaming tabs.
+          </li>
+        </ul>
+      </section>
+
+      <section id="trouble" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Troubleshooting</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>
+            <b>Open terminal does nothing, or a red banner says access was denied:</b> enable Terminal
+            for Nexus in System Settings → Privacy &amp; Security → Automation. The banner's button
+            opens that page. Rebuilding Nexus can reset this.
+          </li>
+          <li>
+            <b>No notifications or badge after a rebuild:</b> re-enable Nexus in System Settings →
+            Notifications.
+          </li>
+          <li>
+            <b>Close Terminal says something is still running:</b> a process in that tab ignored the
+            request to stop. Close the tab in Terminal.
+          </li>
+          <li>
+            <b>A session never leaves Running:</b> it started before the hooks were installed.
+            Restart it.
+          </li>
+          <li>
+            <b>Logs:</b> <code class="font-mono text-xs">~/Library/Logs/Nexus/main.log</code>.
+          </li>
+        </ul>
+      </section>
+
+      <section id="privacy" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Privacy</h2>
+        <p>
+          Everything stays on this Mac. Session files hold prompt titles and repo names, readable only
+          by you. Nexus reads process lists and session metadata files; it doesn't read your
+          conversations and sends nothing over the network.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

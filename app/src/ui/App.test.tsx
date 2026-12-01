@@ -1,0 +1,744 @@
+// @vitest-environment jsdom
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RowView } from '../core/board';
+import type { DocLinkGroup } from '../core/docs';
+import type { NexusApi } from '../preload';
+import type {
+  BoardPush,
+  BranchReply,
+  CloseReply,
+  ContinueReply,
+  FocusReply,
+  OpenDocReply,
+  ParentReply,
+  SettingsView,
+} from '../shared/ipc';
+import { App } from './App';
+
+const settings: SettingsView = { keepOnTop: false, notifyDetails: false, firstRun: false };
+
+const row = (id: string, over: Partial<RowView> = {}): RowView => ({
+  id,
+  agent: 'copilot',
+  repo: 'nexus',
+  label: `title-${id}`,
+  waitingFor: '',
+  state: 'idle',
+  gone: false,
+  age: '1m ago',
+  tty: '/dev/ttys001',
+  updated: 1,
+  cwd: '/r/nexus',
+  branch: '',
+  ticket: '',
+  source: 'hook',
+  guess: false,
+  resume: '',
+  inState: '',
+  knowledgeAgo: '',
+  docsAgo: '',
+  facts: null,
+  verifiedAgo: '',
+  parent: null,
+  ancestors: [],
+  continuedIn: '',
+  branches: [],
+  contextLong: false,
+  customTitle: false,
+  ...over,
+});
+
+const board = (rows: RowView[], over: Partial<BoardPush> = {}): BoardPush => ({
+  rows,
+  needsYouCount: 0,
+  permission: 'unknown',
+  settings,
+  ...over,
+});
+
+const setup = async () => {
+  let listener: (push: BoardPush) => void = () => {};
+  let focusReply: FocusReply = 'ok';
+  let closeReply: CloseReply = 'hidden';
+  const api = {
+    onSessions: vi.fn((cb: (push: BoardPush) => void) => {
+      listener = cb;
+      return () => {};
+    }),
+    focusSession: vi.fn(async (_id: string) => focusReply),
+    closeSession: vi.fn(async (_id: string): Promise<CloseReply> => closeReply),
+    getSettings: vi.fn(async () => settings),
+    setSetting: vi.fn(async () => true),
+    openAutomationSettings: vi.fn(async () => {}),
+    copyResume: vi.fn(async (id: string) => `copilot --resume=${id}`),
+    continueSession: vi.fn(async (_id: string): Promise<ContinueReply> => 'opened'),
+    openParent: vi.fn(async (_id: string): Promise<ParentReply> => 'focused'),
+    renameSession: vi.fn(async (_id: string, _title: string) => true),
+    branchSession: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
+    listDocs: vi.fn(
+      async (_id: string): Promise<DocLinkGroup[]> => [
+        {
+          title: 'Written by this session',
+          links: [
+            {
+              path: '/h/.ai/Knowledge/nexus.md',
+              name: 'nexus.md',
+              folder: '~/.ai/Knowledge',
+              note: 'wrote 4m ago',
+            },
+          ],
+        },
+      ],
+    ),
+    openDoc: vi.fn(async (_id: string, _path: string): Promise<OpenDocReply> => 'opened'),
+  } satisfies NexusApi;
+  await act(async () => {
+    render(<App api={api} />);
+  });
+  return {
+    api,
+    send: (push: BoardPush) => act(() => listener(push)),
+    replyWith: (reply: FocusReply) => {
+      focusReply = reply;
+    },
+    closeWith: (reply: CloseReply) => {
+      closeReply = reply;
+    },
+  };
+};
+
+const grid = () => document.querySelector<HTMLElement>('.cards');
+const ids = () =>
+  [...document.querySelectorAll<HTMLElement>('.session-card')].map((card) => card.dataset.id);
+const card = (id: string) => document.querySelector<HTMLElement>(`.session-card[data-id="${id}"]`);
+const dismissButton = (id: string) =>
+  card(id)?.querySelector<HTMLButtonElement>('.dismiss') ?? null;
+const banner = () => document.querySelector<HTMLElement>('.banner');
+const settle = () => act(async () => {});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+// jsdom lacks ResizeObserver; Radix Tooltip measures its trigger with it once opened by focus.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
+describe('renderer', () => {
+  it('AC8: renders an HTML title as literal text and creates no img', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { label: '<img src=x onerror=alert(1)>' })]));
+    expect(card('a')?.querySelector('.title')?.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('AC8: renderer/view sources use no innerHTML or dangerouslySetInnerHTML', () => {
+    for (const file of ['App.tsx', 'session-card.tsx', 'toast.tsx', 'main.tsx', '../view.ts']) {
+      expect(readFileSync(join(__dirname, file), 'utf8')).not.toMatch(
+        /innerHTML|dangerouslySetInnerHTML/,
+      );
+    }
+  });
+
+  it('AC8: index.html keeps a strict CSP with no inline script or style', () => {
+    const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8');
+    expect(html).toContain(
+      "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'",
+    );
+    expect(html).not.toMatch(/<style|style="|<script>/);
+  });
+
+  it('help page is static: strict CSP, no scripts, no inline styles', () => {
+    const html = readFileSync(join(__dirname, '..', 'help.html'), 'utf8');
+    expect(html).toContain("default-src 'none'; style-src 'self'; font-src 'self'");
+    expect(html).not.toMatch(/<script|<style|\sstyle="|\son[a-z]+=/);
+  });
+
+  it('AC6: empty snapshot shows "No agent sessions yet"', async () => {
+    const { send } = await setup();
+    await send(board([]));
+    expect(document.querySelector('.empty')?.textContent).toContain('No agent sessions yet');
+  });
+
+  it('AC6: card shows agent, repo, title, age; waitingFor only when non-empty', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { state: 'needs-you', waitingFor: 'Allow shell?', age: 'waiting 2m' }),
+        row('b', { state: 'needs-you', waitingFor: '' }),
+      ]),
+    );
+    const a = card('a') as HTMLElement;
+    expect(within(a).getByText('Copilot')).toBeTruthy();
+    expect(a.querySelector('.repo')?.textContent).toBe('nexus');
+    expect(a.querySelector('.title')?.textContent).toBe('title-a');
+    expect(a.querySelector('.age')?.textContent).toBe('waiting 2m');
+    expect(a.querySelector('.waiting')?.textContent).toBe('Allow shell?');
+    expect(card('b')?.querySelector('.waiting')).toBeNull();
+  });
+
+  it('thinking and waiting show their timer beside the state tag, not in the lower row', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { state: 'thinking', inState: '18s', age: 'thinking 18s' }),
+        row('b', { state: 'done', age: '3m ago' }),
+      ]),
+    );
+    expect(card('a')?.querySelector('.in-state')?.textContent).toBe('18s');
+    expect(card('a')?.querySelector('.age')).toBeNull();
+    expect(card('b')?.querySelector('.in-state')).toBeNull();
+    expect(card('b')?.querySelector('.age')?.textContent).toBe('3m ago');
+  });
+
+  it("shows ticket status, repo state and this session's doc saves", async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', {
+          ticket: 'MCS27-18',
+          knowledgeAgo: '4m',
+          docsAgo: '12m',
+          verifiedAgo: '5m',
+          facts: {
+            uncommitted: 3,
+            unpushed: 2,
+            verifiedAt: 1,
+            inRepo: true,
+            ticket: {
+              id: 'MCS27-18',
+              state: 'in-review',
+              next: 'deploy',
+              updated: '2026-11-01',
+              stale: true,
+            },
+            context: null,
+          },
+        }),
+        row('b', {
+          facts: {
+            uncommitted: 0,
+            unpushed: 0,
+            verifiedAt: null,
+            inRepo: true,
+            ticket: null,
+            context: null,
+          },
+        }),
+        row('c', {
+          facts: {
+            uncommitted: null,
+            unpushed: null,
+            verifiedAt: null,
+            inRepo: false,
+            ticket: null,
+            context: null,
+          },
+        }),
+      ]),
+    );
+    const a = card('a') as HTMLElement;
+    expect(a.querySelector('.ticket')?.textContent).toContain('in-review');
+    expect(a.querySelector('.ticket')?.textContent).toContain('next: deploy');
+    expect(a.querySelector('.ticket-updated')?.className).toContain('amber');
+    expect(a.querySelector('.verified')?.textContent).toBe('verified 5m ago');
+    expect(a.querySelector('.uncommitted')?.textContent).toBe('3 uncommitted');
+    expect(a.querySelector('.unpushed')?.textContent).toBe('2 unpushed');
+    expect(a.querySelector('.knowledge')?.textContent).toBe('knowledge 4m ago');
+    expect(a.querySelector('.docs-updated')?.textContent).toBe('docs 12m ago');
+    const b = card('b') as HTMLElement;
+    expect(b.querySelector('.verified')?.textContent).toBe('not verified');
+    expect(b.querySelector('.uncommitted')).toBeNull();
+    expect(b.querySelector('.docs')).toBeNull();
+    expect(card('c')?.querySelector('.repo-facts')).toBeNull();
+  });
+
+  it('long context offers Continue; parent and continued-in show, and the parent opens', async () => {
+    const { api, send } = await setup();
+    const tokens = { kind: 'tokens' as const, used: 720, window: 1000, percent: 72 };
+    const facts = {
+      uncommitted: null,
+      unpushed: null,
+      verifiedAt: null,
+      inRepo: false,
+      ticket: null,
+    };
+    await send(
+      board([
+        row('a', {
+          contextLong: true,
+          facts: { ...facts, context: tokens },
+          parent: { id: 'p', label: 'Auth mock', open: false, kind: 'continue' },
+          ancestors: ['Older work'],
+        }),
+        row('b', {
+          facts: { ...facts, context: { kind: 'compactions', count: 2 } },
+          continuedIn: 'Next one',
+        }),
+      ]),
+    );
+    const a = card('a') as HTMLElement;
+    expect(a.querySelector('.context')?.textContent).toContain('context 72%');
+    expect(a.querySelector('.parent')?.textContent).toContain(
+      'Parent session: Auth mock (+1 earlier) · closed',
+    );
+    expect(a.querySelector('.parent')?.getAttribute('title')).toContain('Earlier: Older work');
+    fireEvent.click(within(a).getByRole('button', { name: /Continue in new terminal/ }));
+    fireEvent.click(a.querySelector('.parent') as HTMLElement);
+    await settle();
+    expect(api.continueSession).toHaveBeenCalledWith('a');
+    expect(api.openParent).toHaveBeenCalledWith('a');
+    expect(api.focusSession).not.toHaveBeenCalled();
+    const b = card('b') as HTMLElement;
+    expect(b.querySelector('.context')?.textContent).toContain('compacted 2×');
+    expect(b.querySelector('.continued')?.textContent).toContain('Continued in: Next one');
+    expect(within(b).queryByRole('button', { name: /Continue in new terminal/ })).toBeNull();
+  });
+
+  it('renames a card: pencil, type, Enter saves; Esc cancels; empty resets; never opens the terminal', async () => {
+    const { api, send } = await setup();
+    await send(
+      board([row('a', { label: 'auto title' }), row('b', { label: 'Mine', customTitle: true })]),
+    );
+    const a = card('a') as HTMLElement;
+    fireEvent.click(within(a).getByRole('button', { name: 'Rename auto title' }));
+    const input = within(a).getByRole('textbox', { name: 'Card title' });
+    fireEvent.click(input);
+    fireEvent.change(input, { target: { value: '  Zespri login fix ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(api.renameSession).toHaveBeenCalledWith('a', 'Zespri login fix');
+    fireEvent.click(within(a).getByRole('button', { name: 'Rename auto title' }));
+    fireEvent.change(within(a).getByRole('textbox', { name: 'Card title' }), {
+      target: { value: 'nope' },
+    });
+    fireEvent.keyDown(within(a).getByRole('textbox', { name: 'Card title' }), { key: 'Escape' });
+    expect(api.renameSession).toHaveBeenCalledTimes(1);
+    expect(within(a).queryByRole('textbox')).toBeNull();
+    const b = card('b') as HTMLElement;
+    fireEvent.click(within(b).getByRole('button', { name: 'Rename Mine' }));
+    fireEvent.change(within(b).getByRole('textbox', { name: 'Card title' }), {
+      target: { value: '   ' },
+    });
+    fireEvent.blur(within(b).getByRole('textbox', { name: 'Card title' }));
+    expect(api.renameSession).toHaveBeenLastCalledWith('b', '');
+    await settle();
+    expect(api.focusSession).not.toHaveBeenCalled();
+  });
+
+  it('footer actions are icon-only buttons with a tooltip saying what they do', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { agent: 'cortex', resume: 'cortex --resume a' })]));
+    const button = within(card('a') as HTMLElement).getByRole('button', { name: 'Branch' });
+    expect(button.textContent).toBe('');
+    fireEvent.focus(button);
+    expect((await screen.findAllByText(/recalls this one's history/)).length).toBeGreaterThan(0);
+  });
+
+  it('Branch is always offered on known sessions, and branch links read as branches', async () => {
+    const { api, send } = await setup();
+    await send(
+      board([
+        row('a', { agent: 'cortex', branches: ['Auth (branch 1)', 'Auth (branch 2)'] }),
+        row('b', {
+          agent: 'cortex',
+          parent: { id: 'a', label: 'Auth', open: true, kind: 'branch' },
+        }),
+        row('proc-copilot-9', { agent: 'copilot', source: 'process' }),
+      ]),
+    );
+    const a = card('a') as HTMLElement;
+    expect(a.querySelector('.branches')?.textContent).toContain(
+      '2 branches: Auth (branch 1), Auth (branch 2)',
+    );
+    fireEvent.click(within(a).getByRole('button', { name: /^Branch$/ }));
+    await settle();
+    expect(api.branchSession).toHaveBeenCalledWith('a');
+    expect(api.focusSession).not.toHaveBeenCalled();
+    expect(card('b')?.querySelector('.parent')?.textContent).toContain('Branched from: Auth');
+    expect(
+      within(card('proc-copilot-9') as HTMLElement).queryByRole('button', { name: /^Branch$/ }),
+    ).toBeNull();
+  });
+
+  it('Documents opens a popup of grouped links that open in VS Code, without jumping to the terminal', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a')]));
+    fireEvent.click(within(card('a') as HTMLElement).getByRole('button', { name: 'Documents' }));
+    const link = await screen.findByRole('button', { name: /nexus\.md/ });
+    expect(api.listDocs).toHaveBeenCalledWith('a');
+    expect(screen.getByText('Written by this session')).toBeTruthy();
+    expect(link.textContent).toContain('~/.ai/Knowledge · wrote 4m ago');
+    fireEvent.click(link);
+    await settle();
+    expect(api.openDoc).toHaveBeenCalledWith('a', '/h/.ai/Knowledge/nexus.md');
+    expect(api.focusSession).not.toHaveBeenCalled();
+  });
+
+  it('AC6 keyboard: Enter on a card focuses that session', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a')]));
+    fireEvent.keyDown(card('a') as HTMLElement, { key: 'Enter' });
+    await settle();
+    expect(api.focusSession).toHaveBeenCalledWith('a');
+  });
+
+  it('opens the terminal from the button, primary while waiting', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a', { state: 'needs-you' })]));
+    const button = within(card('a') as HTMLElement).getByRole('button', { name: /Open terminal/ });
+    expect(button.dataset.variant).toBe('default');
+    fireEvent.click(button);
+    await settle();
+    expect(api.focusSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('AC39: hovered grid keeps prior order; mouseleave re-sorts', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    fireEvent.mouseEnter(grid() as HTMLElement);
+    await send(board([row('b'), row('a')]));
+    expect(ids()).toEqual(['a', 'b']);
+    fireEvent.mouseLeave(grid() as HTMLElement);
+    expect(ids()).toEqual(['b', 'a']);
+  });
+
+  it('AC39 gone card: deleted while hovered stays greyed with "process gone"', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    fireEvent.mouseEnter(grid() as HTMLElement);
+    await send(board([row('b')]));
+    expect(ids()).toEqual(['a', 'b']);
+    expect(card('a')?.dataset.tone).toBe('closed');
+    expect(card('a')?.querySelector('.age')?.textContent).toContain('process gone');
+    fireEvent.mouseLeave(grid() as HTMLElement);
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('AC39: window blur releases the hover freeze', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    fireEvent.mouseEnter(grid() as HTMLElement);
+    await send(board([row('b'), row('a')]));
+    await act(() => window.dispatchEvent(new Event('blur')));
+    expect(ids()).toEqual(['b', 'a']);
+  });
+
+  it('AC40: clicking ✕ dismisses without focusing', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a')]));
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(api.closeSession).toHaveBeenCalledWith('a');
+    expect(api.focusSession).not.toHaveBeenCalled();
+    expect(card('a')).toBeNull();
+  });
+
+  it('✕ → Close Terminal removes the card; Cancel keeps it', async () => {
+    const { api, send, closeWith } = await setup();
+    await send(board([row('a'), row('b')]));
+    closeWith('cancelled');
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(ids()).toEqual(['a', 'b']);
+    closeWith('closed');
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(ids()).toEqual(['b']);
+    expect(api.closeSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('✕ that could not close the tab keeps the card and says why', async () => {
+    const { send, closeWith } = await setup();
+    await send(board([row('a')]));
+    closeWith('still-running');
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(ids()).toEqual(['a']);
+    expect(document.querySelector('.toast')?.textContent).toContain('still running');
+  });
+
+  it('AC40 keyboard: Enter on ✕ does not focus the session', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a')]));
+    fireEvent.keyDown(dismissButton('a') as HTMLButtonElement, { key: 'Enter' });
+    await settle();
+    expect(api.focusSession).not.toHaveBeenCalled();
+  });
+
+  it('AC40 dismiss-then-push: no flash, and returns once main sends it again after dropping it', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    await send(board([row('a'), row('b')]));
+    expect(ids()).toEqual(['b']);
+    await send(board([row('b')]));
+    await send(board([row('a'), row('b')]));
+    expect(ids()).toEqual(['a', 'b']);
+  });
+
+  it('AC40/QA-T2-002: dismiss while hovered hides immediately, not greyed', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    fireEvent.mouseEnter(grid() as HTMLElement);
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    await send(board([row('b')]));
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('AC24: not-found shows "Tab not found" on that card only', async () => {
+    const { send, replyWith } = await setup();
+    await send(board([row('a'), row('b')]));
+    replyWith('not-found');
+    fireEvent.click(card('a') as HTMLElement);
+    await settle();
+    expect(card('a')?.querySelector('.notice')?.textContent).toBe('Tab not found');
+    expect(card('b')?.querySelector('.notice')).toBeNull();
+  });
+
+  it('AC24 notFoundIds pruning: notice cleared once the card disappears', async () => {
+    const { send, replyWith } = await setup();
+    await send(board([row('a')]));
+    replyWith('not-found');
+    fireEvent.click(card('a') as HTMLElement);
+    await settle();
+    await send(board([]));
+    await send(board([row('a')]));
+    expect(card('a')?.querySelector('.notice')).toBeNull();
+  });
+
+  it('AC25: denied shows banner whose button opens Automation settings', async () => {
+    const { api, send, replyWith } = await setup();
+    await send(board([row('a')]));
+    expect(banner()).toBeNull();
+    replyWith('denied');
+    fireEvent.click(card('a') as HTMLElement);
+    await settle();
+    expect(banner()?.textContent).toContain('Automation permission was denied');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Automation Settings' }));
+    expect(api.openAutomationSettings).toHaveBeenCalled();
+  });
+
+  it('AC25 focusDenied reset when permission returns to granted', async () => {
+    const { send, replyWith } = await setup();
+    await send(board([row('a')]));
+    replyWith('denied');
+    fireEvent.click(card('a') as HTMLElement);
+    await settle();
+    expect(banner()).not.toBeNull();
+    await send(board([row('a')], { permission: 'granted' }));
+    expect(banner()).toBeNull();
+  });
+
+  it('AC25 banner states: denied wins over first-run', async () => {
+    const { send } = await setup();
+    await send(board([], { settings: { ...settings, firstRun: true } }));
+    expect(banner()?.textContent).toContain('Allow notifications');
+    await send(board([], { permission: 'denied', settings: { ...settings, firstRun: true } }));
+    expect(banner()?.textContent).toContain('Automation permission was denied');
+  });
+
+  it('AC25: busy/superseded replies change nothing', async () => {
+    const { send, replyWith } = await setup();
+    await send(board([row('a')]));
+    for (const reply of ['busy', 'superseded'] as const) {
+      replyWith(reply);
+      fireEvent.click(card('a') as HTMLElement);
+      await settle();
+    }
+    expect(banner()).toBeNull();
+    expect(card('a')?.querySelector('.notice')).toBeNull();
+  });
+
+  it('QA-T6-001: keyboard focus survives a re-render', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    (card('b') as HTMLElement).focus();
+    await send(board([row('a', { age: '2m ago' }), row('b', { age: '2m ago' })]));
+    expect(document.activeElement).toBe(card('b'));
+  });
+
+  it('QA-T6-004: dismissing a focused card moves focus to next, then previous, then the grid', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b'), row('c')]));
+    (dismissButton('a') as HTMLButtonElement).focus();
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(document.activeElement).toBe(card('b'));
+    (card('c') as HTMLElement).focus();
+    fireEvent.click(dismissButton('c') as HTMLButtonElement);
+    await settle();
+    expect(document.activeElement).toBe(card('b'));
+    fireEvent.click(dismissButton('b') as HTMLButtonElement);
+    await settle();
+    expect(card('b')).toBeNull();
+  });
+
+  it('QA-T7-005: dismissing via ✕ while focus is outside the cards leaves focus where it was', async () => {
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    const outside = screen.getByRole('button', { name: 'Keep on Top' });
+    outside.focus();
+    fireEvent.click(dismissButton('a') as HTMLButtonElement);
+    await settle();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it('toggles a setting through the API', async () => {
+    const { api, send } = await setup();
+    await send(board([]));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep on Top' }));
+    expect(api.setSetting).toHaveBeenCalledWith('keepOnTop', true);
+  });
+
+  it('copies the resume command through main and confirms it', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a', { resume: 'copilot --resume=a' })]));
+    fireEvent.click(within(card('a') as HTMLElement).getByRole('button', { name: /Copy resume/ }));
+    await settle();
+    expect(api.copyResume).toHaveBeenCalledWith('a');
+    expect(api.focusSession).not.toHaveBeenCalled();
+    expect(document.querySelector('.toast')?.textContent).toBe('Copied: copilot --resume=a');
+  });
+
+  it('shows process-only sessions as Running with a best-guess note', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { source: 'process', guess: true })]));
+    expect(card('a')?.dataset.tone).toBe('unknown');
+    expect(card('a')?.querySelector('.state-badge')?.textContent).toBe('Running');
+    expect(card('a')?.querySelector('.guess')).not.toBeNull();
+  });
+
+  it('shows every session by default, needs-you first', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { state: 'needs-you' }),
+        row('b', { state: 'thinking' }),
+        row('c', { source: 'process' }),
+      ]),
+    );
+    expect(ids()).toEqual(['a', 'b', 'c']);
+    expect(document.querySelector('[data-tile]')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+  });
+
+  it('filters by any mix of states, with counts, and Show all clears them', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { state: 'needs-you' }),
+        row('b', { state: 'thinking' }),
+        row('c', { source: 'process' }),
+        row('d', { state: 'done' }),
+      ]),
+    );
+    const chip = (bucket: string) =>
+      document.querySelector<HTMLElement>(`[data-filter="${bucket}"]`) as HTMLElement;
+    expect(chip('open').textContent).toContain('1');
+    fireEvent.click(chip('thinking'));
+    expect(ids()).toEqual(['b']);
+    fireEvent.click(chip('waiting'));
+    expect(ids()).toEqual(['a', 'b']);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(ids()).toHaveLength(4);
+  });
+
+  it('searches every word across title, repo, branch, ticket and agent', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { label: 'Fix login loop', repo: 'zespri-ui', branch: 'fix/login' }),
+        row('b', { label: 'Node upgrade', ticket: 'MCS27-18', agent: 'cortex' }),
+      ]),
+    );
+    const search = screen.getByRole('searchbox', { name: 'Search sessions' });
+    fireEvent.change(search, { target: { value: 'mcs27' } });
+    expect(ids()).toEqual(['b']);
+    fireEvent.change(search, { target: { value: 'LOGIN zespri' } });
+    expect(ids()).toEqual(['a']);
+    fireEvent.change(search, { target: { value: 'login cortex' } });
+    expect(ids()).toEqual([]);
+    expect(document.querySelector('.empty')?.textContent).toContain('No sessions match');
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(ids()).toHaveLength(2);
+  });
+
+  it('sorts by date and title, untitled last', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { label: 'beta', updated: 2 }),
+        row('b', { label: 'Alpha', updated: 3 }),
+        row('c', { label: '', updated: 1 }),
+      ]),
+    );
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    fireEvent.change(sort, { target: { value: 'title-asc' } });
+    expect(ids()).toEqual(['b', 'a', 'c']);
+    fireEvent.change(sort, { target: { value: 'title-desc' } });
+    expect(ids()).toEqual(['a', 'b', 'c']);
+    fireEvent.change(sort, { target: { value: 'newest' } });
+    expect(ids()).toEqual(['b', 'a', 'c']);
+    fireEvent.change(sort, { target: { value: 'oldest' } });
+    expect(ids()).toEqual(['c', 'a', 'b']);
+  });
+
+  it('remembers sort and filters across launches', async () => {
+    localStorage.setItem(
+      'nexus.board',
+      JSON.stringify({ sort: 'oldest', filters: ['thinking', 'bogus'] }),
+    );
+    const { send } = await setup();
+    await send(
+      board([
+        row('a', { state: 'thinking', updated: 2 }),
+        row('b', { state: 'thinking', updated: 1 }),
+        row('c'),
+      ]),
+    );
+    expect(ids()).toEqual(['b', 'a']);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), {
+      target: { value: 'newest' },
+    });
+    expect(JSON.parse(localStorage.getItem('nexus.board') ?? '{}')).toEqual({
+      sort: 'newest',
+      filters: ['thinking'],
+    });
+  });
+
+  it('ignores unreadable saved preferences', async () => {
+    localStorage.setItem('nexus.board', '{nope');
+    const { send } = await setup();
+    await send(board([row('a'), row('b')]));
+    expect(ids()).toEqual(['a', 'b']);
+  });
+
+  it('AC39: a hovered card stays on screen and in place when it stops matching', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { state: 'thinking' }), row('b', { state: 'thinking' })]));
+    fireEvent.click(document.querySelector('[data-filter="thinking"]') as HTMLElement);
+    fireEvent.mouseEnter(grid() as HTMLElement);
+    await send(board([row('b', { state: 'thinking' }), row('a', { state: 'done' })]));
+    expect(ids()).toEqual(['a', 'b']);
+    fireEvent.mouseLeave(grid() as HTMLElement);
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('puts the needs-you count in the window title', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { state: 'needs-you' })], { needsYouCount: 1 }));
+    expect(document.title).toBe('(1) Nexus');
+    await send(board([]));
+    expect(document.title).toBe('Nexus');
+  });
+});

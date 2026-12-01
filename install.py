@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 STATUS = Path(__file__).resolve().parent / "hooks" / "status.py"
+RECALL = Path(__file__).resolve().parent / "hooks" / "recall.py"
 COPILOT_EVENTS = ["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]
 CORTEX_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]
 TOOL_EVENTS = {"PostToolUse"}  # Cortex tool events need a matcher
@@ -122,11 +123,35 @@ def show(changes):
         print()
 
 
+def link_recall(uninstall, dry):
+    """$NEXUS_HOME/bin/recall.py → this repo's copy, so Nexus branches can name one short, stable path."""
+    link = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus") / "bin" / "recall.py"
+    current = link.resolve() if link.is_symlink() else None
+    if uninstall:
+        if current == RECALL:
+            print("%s %s" % ("would remove" if dry else "removed", link))
+            if not dry:
+                link.unlink()
+        return
+    if current == RECALL:
+        return
+    if link.exists() and not link.is_symlink():
+        print("left alone: %s is a real file, not our link" % link)
+        return
+    print("%s %s -> %s" % ("would link" if dry else "linked", link, RECALL))
+    if not dry:
+        link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(RECALL)
+
+
 def main(argv):
     uninstall = "--uninstall" in argv
     dry = "--dry-run" in argv
     if not uninstall and not STATUS.exists():
         sys.exit("status hook not found at %s" % STATUS)
+    link_recall(uninstall, dry)
     changes = plan(uninstall)
     if not changes:
         print("Nothing to change: Nexus hooks are already %s." % ("removed" if uninstall else "installed"))

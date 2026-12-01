@@ -1,3 +1,6 @@
+import { resumeCommand } from './discover';
+import { contextIsLong, type SessionFacts } from './facts';
+import { branchesOf, chainOf, childOf, type Ledger, labelOf } from './lineage';
 import type { SessionRecord, SessionState } from './record';
 
 export type EffectiveState = SessionState | 'stale';
@@ -13,6 +16,36 @@ export interface RowView {
   age: string;
   tty: string;
   updated: number;
+  cwd: string;
+  branch: string;
+  ticket: string;
+  /** `hook`: live state from hooks. `process`: found running, state unknown. */
+  source: 'hook' | 'process';
+  /** Process-only Cortex session matched by working directory and start time. */
+  guess: boolean;
+  /** Command that reopens this session, or '' for unknown agents and unlinked processes. */
+  resume: string;
+  /** Time in the current state while live waiting or thinking ("18s", "12m"), else ''. */
+  inState: string;
+  /** "4m" since this session last saved knowledge / updated docs; '' when it hasn't. */
+  knowledgeAgo: string;
+  docsAgo: string;
+  /** Repo and ticket facts, or null before the first scan. */
+  facts: SessionFacts | null;
+  /** "5m" since verify passed for the current state; '' when it hasn't. */
+  verifiedAgo: string;
+  /** The session this one continues or branched from; `open` when its tab is still live. */
+  parent: { id: string; label: string; open: boolean; kind: 'branch' | 'continue' } | null;
+  /** Labels of sessions branched from this one, oldest first. */
+  branches: string[];
+  /** Labels of earlier sessions in the chain, grandparent first after the parent. */
+  ancestors: string[];
+  /** Label of the session that continues this one, or ''. */
+  continuedIn: string;
+  /** Context long enough to offer "Continue in new terminal". */
+  contextLong: boolean;
+  /** The title is Archangel's own, set in Nexus. */
+  customTitle: boolean;
 }
 
 export interface DismissKey {
@@ -34,6 +67,12 @@ export interface BoardSettings {
   dismissed: Readonly<Record<string, DismissKey>>;
   /** Ids whose process is dead and tty detached (NEW-1). */
   goneIds: ReadonlySet<string>;
+  /** Repo and ticket facts by session id, from the periodic scan. */
+  facts?: ReadonlyMap<string, SessionFacts>;
+  /** Which session continued which (Nexus's own ledger). */
+  lineage?: Ledger;
+  /** Set by derive: ids with a live, open session right now. */
+  liveIds?: ReadonlySet<string>;
 }
 
 export interface BoardSnapshot {
@@ -86,17 +125,65 @@ export const expireDismissals = (
   );
 
 const formatDuration = (ms: number) => {
-  const minutes = Math.max(0, Math.floor(ms / MINUTE_MS));
+  if (ms < MINUTE_MS) return `${Math.max(0, Math.floor(ms / 1000))}s`;
+  const minutes = Math.floor(ms / MINUTE_MS);
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 };
 
-/** "waiting Nm" for live needs-you (from needsYouSince), "Nm ago" otherwise (AC6). */
-export const relativeAge = (record: SessionRecord, now: number, gone = false) =>
-  record.state === 'needs-you' && !gone
-    ? `waiting ${formatDuration(now - (record.needsYouSince ?? record.updated))}`
-    : `${formatDuration(now - record.updated)} ago`;
+const linkKind = (ledger: Ledger, record: SessionRecord): 'branch' | 'continue' =>
+  ledger[record.sessionId]?.kind ?? (record.linkKind === 'branch' ? 'branch' : 'continue');
+
+const lineageView = (record: SessionRecord, settings: BoardSettings) => {
+  const ledger = settings.lineage ?? {};
+  const parentId = record.previousSessionId ?? ledger[record.sessionId]?.parentId;
+  const chain = parentId ? [parentId, ...chainOf(ledger, parentId)] : [];
+  const childId = childOf(ledger, record.sessionId);
+  return {
+    parent: parentId
+      ? {
+          id: parentId,
+          label: labelOf(ledger, parentId),
+          open: settings.liveIds?.has(parentId) ?? false,
+          kind: linkKind(ledger, record),
+        }
+      : null,
+    branches: branchesOf(ledger, record.sessionId).map((id) => labelOf(ledger, id)),
+    ancestors: chain.slice(1).map((id) => labelOf(ledger, id)),
+    continuedIn: childId ? labelOf(ledger, childId) : '',
+  };
+};
+
+const since = (at: number | undefined, now: number) =>
+  at === undefined ? '' : formatDuration(now - at);
+
+/** Duration shown beside the state badge: live needs-you, or live thinking with a known start. */
+export const inStateDuration = (record: SessionRecord, now: number, shown: EffectiveState) => {
+  if (shown === 'needs-you') return formatDuration(now - (record.needsYouSince ?? record.updated));
+  if (shown === 'thinking' && record.stateSince !== undefined)
+    return formatDuration(now - record.stateSince);
+  return '';
+};
+
+/**
+ * "waiting Nm" for live needs-you (from needsYouSince), "thinking Nm" for live thinking since
+ * the turn began (stateSince), "Nm ago" otherwise (AC6). Stale thinking reads "ago": its
+ * duration would be a guess. Records from before stateSince existed also read "ago".
+ */
+export const relativeAge = (
+  record: SessionRecord,
+  now: number,
+  gone = false,
+  shown: EffectiveState = record.state,
+) => {
+  if (gone) return `${formatDuration(now - record.updated)} ago`;
+  if (shown === 'needs-you')
+    return `waiting ${formatDuration(now - (record.needsYouSince ?? record.updated))}`;
+  if (shown === 'thinking' && record.stateSince !== undefined)
+    return `thinking ${formatDuration(now - record.stateSince)}`;
+  return `${formatDuration(now - record.updated)} ago`;
+};
 
 const label = (record: SessionRecord) =>
   record.title || record.branch || record.sessionId.slice(0, ID_PREFIX_LENGTH);
@@ -125,9 +212,25 @@ const toRow = (record: SessionRecord, now: number, settings: BoardSettings): Row
     waitingFor: record.waitingFor,
     state: displayState(record, now, settings),
     gone,
-    age: relativeAge(record, now, gone),
+    age: relativeAge(record, now, gone, displayState(record, now, settings)),
+    inState: gone ? '' : inStateDuration(record, now, displayState(record, now, settings)),
+    knowledgeAgo: since(record.knowledgeSavedAt, now),
+    docsAgo: since(record.docsUpdatedAt, now),
+    facts: settings.facts?.get(record.sessionId) ?? null,
+    verifiedAgo: since(settings.facts?.get(record.sessionId)?.verifiedAt ?? undefined, now),
+    ...lineageView(record, settings),
+    contextLong: contextIsLong(settings.facts?.get(record.sessionId)?.context),
+    customTitle: record.customTitle === true,
     tty: record.tty,
     updated: record.updated,
+    cwd: record.cwd,
+    branch: record.branch,
+    ticket: record.ticket,
+    source: record.source ?? 'hook',
+    guess: record.linkGuess === true,
+    resume: record.sessionId.startsWith('proc-')
+      ? ''
+      : resumeCommand(record.agent, record.sessionId),
   };
 };
 
@@ -159,6 +262,12 @@ export const derive = (
   now: number,
   settings: BoardSettings,
 ): BoardSnapshot => {
+  const liveIds = new Set(
+    records
+      .filter((record) => !settings.goneIds.has(record.sessionId))
+      .map((record) => record.sessionId),
+  );
+  settings = { ...settings, liveIds };
   const visible = records.filter((record) => !isDismissed(record, settings.dismissed));
   return {
     rows: sortRows(visible, now, settings),

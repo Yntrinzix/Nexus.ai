@@ -1,24 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
     />
     <title>Nexus</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div id="banner" class="banner" role="status" hidden>
-      <span id="banner-text"></span>
-      <button id="banner-action" type="button" hidden>Open Automation Settings</button>
-    </div>
-    <ul id="rows" class="rows" aria-label="Agent sessions"></ul>
-    <footer class="settings">
-      <label><input id="keep-on-top" type="checkbox" /> Keep on Top</label>
-      <label><input id="notify-details" type="checkbox" /> Show details in notifications</label>
-    </footer>
+    <div id="root"></div>
     <script src="renderer.js"></script>
   </body>
 </html>

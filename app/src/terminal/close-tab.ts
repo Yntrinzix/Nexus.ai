@@ -1,0 +1,105 @@
+import { execFile } from 'node:child_process';
+
+/**
+ * Closes the Terminal tab on a tty the way Terminal itself does: hang up (SIGHUP) everything
+ * attached to it. Terminal's AppleScript can't close a single tab, so when the profile leaves
+ * the emptied tab open, the window is closed too, but only if that tab is its only one.
+ */
+
+export type CloseResult = 'closed' | 'not-found' | 'still-running' | 'error';
+
+export interface CloseDeps {
+  /** pids attached to `ttysNNN`; [] when none. */
+  pidsOn: (tty: string) => Promise<number[]>;
+  signal: (pid: number, signal: NodeJS.Signals) => void;
+  /** Runs CLOSE_EMPTY_SCRIPT for the tty; resolves to its stdout. */
+  closeEmpty: (tty: string) => Promise<string>;
+  sleep: (ms: number) => Promise<void>;
+}
+
+const TTY_PATTERN = /^\/dev\/(ttys\d{1,4})$/;
+const STEP_MS = 250;
+const HUP_WAIT_MS = 1500;
+const TERM_WAIT_MS = 1500;
+
+/** Closes the window only when its single tab has nothing running; never touches other tabs. */
+export const CLOSE_EMPTY_SCRIPT = `on run argv
+  set wanted to item 1 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is wanted then
+          if busy of t then return "busy"
+          if (count tabs of w) is 1 then
+            close w
+            return "closed"
+          end if
+          return "left-open"
+        end if
+      end repeat
+    end repeat
+  end tell
+  return "gone"
+end run`;
+
+const run = (file: string, args: string[]) =>
+  new Promise<string>((resolve) => {
+    execFile(
+      file,
+      args,
+      { env: { ...process.env, LC_ALL: 'C' }, timeout: 5000 },
+      (_error, stdout) => resolve(String(stdout).trim()),
+    );
+  });
+
+export const defaultCloseDeps: CloseDeps = {
+  pidsOn: async (tty) =>
+    (await run('ps', ['-t', tty, '-o', 'pid=']))
+      .split('\n')
+      .map((line) => Number(line.trim()))
+      .filter((pid) => Number.isInteger(pid) && pid > 1),
+  signal: (pid, signal) => process.kill(pid, signal),
+  closeEmpty: (tty) => run('osascript', ['-e', CLOSE_EMPTY_SCRIPT, tty]),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+const waitUntilEmpty = async (name: string, ms: number, deps: CloseDeps) => {
+  for (let waited = 0; waited < ms; waited += STEP_MS) {
+    if ((await deps.pidsOn(name)).length === 0) return true;
+    await deps.sleep(STEP_MS);
+  }
+  return (await deps.pidsOn(name)).length === 0;
+};
+
+const signalAll = (pids: readonly number[], signal: NodeJS.Signals, deps: CloseDeps) => {
+  for (const pid of pids) {
+    try {
+      deps.signal(pid, signal);
+    } catch {
+      // Already exited, or not ours: nothing to do.
+    }
+  }
+};
+
+export const closeTerminalTab = async (
+  tty: string,
+  deps: CloseDeps = defaultCloseDeps,
+): Promise<CloseResult> => {
+  const name = TTY_PATTERN.exec(tty)?.[1];
+  if (!name) return 'error';
+  try {
+    const pids = await deps.pidsOn(name);
+    if (pids.length === 0) return (await deps.closeEmpty(tty)) === 'gone' ? 'not-found' : 'closed';
+
+    signalAll(pids, 'SIGHUP', deps);
+    if (!(await waitUntilEmpty(name, HUP_WAIT_MS, deps))) {
+      // Something ignored the hang-up (e.g. a nohup'd job): ask it to stop once more, no SIGKILL.
+      signalAll(await deps.pidsOn(name), 'SIGTERM', deps);
+      if (!(await waitUntilEmpty(name, TERM_WAIT_MS, deps))) return 'still-running';
+    }
+    const tab = await deps.closeEmpty(tty);
+    return tab === 'busy' ? 'still-running' : 'closed';
+  } catch {
+    return 'error';
+  }
+};

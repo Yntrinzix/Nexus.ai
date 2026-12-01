@@ -3,6 +3,7 @@ import type { SessionRecord } from '../core/record';
 import {
   AUTOMATION_SETTINGS_URL,
   badgeText,
+  cleanTitle,
   createIpcHandlers,
   type IpcDeps,
   isSessionId,
@@ -182,7 +183,7 @@ describe('createIpcHandlers', () => {
   it('AC32 hostile ids never reach record lookup', async () => {
     const { deps, h } = setup();
     await h.focusSession('../x');
-    h.dismissSession('__proto__/..');
+    await h.closeSession('__proto__/..');
     expect(deps.record).not.toHaveBeenCalled();
   });
 
@@ -223,24 +224,103 @@ describe('createIpcHandlers', () => {
     expect(deps.focus).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['../x', 42, 'unknown', null])('AC32 dismissSession(%j) → false, no dismiss', (id) => {
-    const { deps, h } = setup();
-    expect(h.dismissSession(id)).toBe(false);
-    expect(deps.dismiss).not.toHaveBeenCalled();
+  // Risk: the renderer chooses what lands on the clipboard.
+  it('copyResume builds the command from the record and copies it', () => {
+    const copy = vi.fn();
+    const { deps } = setup([
+      rec('a', { agent: 'copilot' }),
+      rec('proc-cortex-9', { agent: 'cortex' }),
+    ]);
+    const h = createIpcHandlers({ ...deps, copy });
+    expect(h.copyResume('a')).toBe('copilot --resume=a');
+    expect(copy).toHaveBeenCalledWith('copilot --resume=a');
   });
 
+  it.each(['../x', 42, 'unknown', 'proc-cortex-9'])('copyResume(%j) → "", nothing copied', (id) => {
+    const copy = vi.fn();
+    const { deps } = setup([rec('proc-cortex-9', { agent: 'cortex' })]);
+    expect(createIpcHandlers({ ...deps, copy }).copyResume(id)).toBe('');
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it.each(['../x', 42, 'unknown', null])(
+    'AC32 closeSession(%j) → invalid, nothing asked, closed or hidden',
+    async (id) => {
+      const { deps } = setup();
+      const confirmClose = vi.fn(async () => 'close' as const);
+      const closeTty = vi.fn(async () => 'closed' as const);
+      expect(await createIpcHandlers({ ...deps, confirmClose, closeTty }).closeSession(id)).toBe(
+        'invalid',
+      );
+      expect(confirmClose).not.toHaveBeenCalled();
+      expect(closeTty).not.toHaveBeenCalled();
+      expect(deps.dismiss).not.toHaveBeenCalled();
+    },
+  );
+
   // Risk: dismissal keyed wrongly so the row reappears or never returns on new needs-you
-  it('AC40 dismissSession stores (state, needsYouSince) key; missing since → null', () => {
+  it('AC40 hiding stores (state, needsYouSince) key; missing since → null', async () => {
     const noSince = rec('b', { state: 'done' });
     delete noSince.needsYouSince;
-    const { deps, h } = setup([rec('a'), noSince]);
-    expect(h.dismissSession('a')).toBe(true);
-    expect(h.dismissSession('b')).toBe(true);
+    const { deps } = setup([rec('a'), noSince]);
+    const h = createIpcHandlers({
+      ...deps,
+      confirmClose: async () => 'hide',
+      closeTty: async () => 'closed',
+    });
+    expect(await h.closeSession('a')).toBe('hidden');
+    expect(await h.closeSession('b')).toBe('hidden');
     expect(deps.dismiss).toHaveBeenNthCalledWith(1, 'a', {
       state: 'needs-you',
       needsYouSince: 1000,
     });
     expect(deps.dismiss).toHaveBeenNthCalledWith(2, 'b', { state: 'done', needsYouSince: null });
+  });
+
+  // Risk: ✕ ends a session without asking, or the wrong tab is closed.
+  it("closeSession asks first and closes only the record's own tty", async () => {
+    const { deps } = setup();
+    const confirmClose = vi.fn(async () => 'close' as const);
+    const closeTty = vi.fn(async () => 'closed' as const);
+    const h = createIpcHandlers({ ...deps, confirmClose, closeTty });
+    expect(await h.closeSession('a')).toBe('closed');
+    expect(confirmClose).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'a' }));
+    expect(closeTty).toHaveBeenCalledWith('/dev/ttys004');
+    expect(deps.dismiss).not.toHaveBeenCalled();
+  });
+
+  it('closeSession cancel does nothing', async () => {
+    const { deps } = setup();
+    const closeTty = vi.fn(async () => 'closed' as const);
+    const h = createIpcHandlers({ ...deps, confirmClose: async () => 'cancel', closeTty });
+    expect(await h.closeSession('a')).toBe('cancelled');
+    expect(closeTty).not.toHaveBeenCalled();
+    expect(deps.dismiss).not.toHaveBeenCalled();
+  });
+
+  it('closeSession passes close failures through', async () => {
+    const { deps } = setup();
+    const h = createIpcHandlers({
+      ...deps,
+      confirmClose: async () => 'close',
+      closeTty: async () => 'still-running',
+    });
+    expect(await h.closeSession('a')).toBe('still-running');
+  });
+
+  // Risk: a gone session's reused tty belongs to an unrelated tab, which must never be closed.
+  it.each([
+    ['gone', { isGone: (id: string) => id === 'a' }, 'a'],
+    ['no tty', {}, 'notty'],
+  ])('closeSession on a %s session hides without asking or closing', async (_name, extra, id) => {
+    const { deps } = setup();
+    const confirmClose = vi.fn(async () => 'close' as const);
+    const closeTty = vi.fn(async () => 'closed' as const);
+    const h = createIpcHandlers({ ...deps, ...extra, confirmClose, closeTty });
+    expect(await h.closeSession(id)).toBe('hidden');
+    expect(confirmClose).not.toHaveBeenCalled();
+    expect(closeTty).not.toHaveBeenCalled();
+    expect(deps.dismiss).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -282,5 +362,188 @@ describe('AUTOMATION_SETTINGS_URL', () => {
     expect(AUTOMATION_SETTINGS_URL).toBe(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
     );
+  });
+});
+
+describe('continueSession / openParent', () => {
+  const ID = '125ef8fc-afd7-487f-8a01-d9c8e09ab86c';
+  const PARENT = '9a8b7c6d-0000-4000-8000-000000000001';
+  const make = (records: SessionRecord[], extra: Partial<IpcDeps> = {}) => {
+    const deps = {
+      record: vi.fn((id: string) => records.find((r) => r.sessionId === id)),
+      focus: vi.fn(async () => 'ok' as const),
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      writeHandover: vi.fn(async () => {}),
+      openCommand: vi.fn(async () => 'opened' as const),
+      offerCloseOld: vi.fn(async () => 'keep' as const),
+      closeTty: vi.fn(async () => 'closed' as const),
+      ...extra,
+    } satisfies IpcDeps;
+    return { deps, h: createIpcHandlers(deps) };
+  };
+
+  it('writes the handover first, then opens the same agent pointed at the parent', async () => {
+    const order: string[] = [];
+    const openCommand = vi.fn(async (_command: string) => {
+      order.push('open');
+      return 'opened' as const;
+    });
+    const { deps, h } = make([rec(ID, { title: 'Auth mock' })], {
+      writeHandover: vi.fn(async () => {
+        order.push('handover');
+      }),
+      openCommand,
+    });
+    expect(await h.continueSession(ID)).toBe('opened');
+    expect(order).toEqual(['handover', 'open']);
+    expect(openCommand.mock.calls[0]?.[0]).toContain(
+      `NEXUS_PREVIOUS_SESSION='${ID}' NEXUS_SESSION_TITLE='Auth mock (cont.)' cortex '`,
+    );
+    expect(deps.closeTty).not.toHaveBeenCalled();
+  });
+
+  it('closes the old tab only when offered and accepted', async () => {
+    const { deps, h } = make([rec(ID)], { offerCloseOld: vi.fn(async () => 'close' as const) });
+    expect(await h.continueSession(ID)).toBe('replaced');
+    expect(deps.closeTty).toHaveBeenCalledWith('/dev/ttys004');
+  });
+
+  it('never offers to close a gone session, and stops if the window did not open', async () => {
+    const gone = make([rec(ID)], { isGone: () => true });
+    expect(await gone.h.continueSession(ID)).toBe('opened');
+    expect(gone.deps.offerCloseOld).not.toHaveBeenCalled();
+    const denied = make([rec(ID)], { openCommand: vi.fn(async () => 'denied' as const) });
+    expect(await denied.h.continueSession(ID)).toBe('denied');
+    expect(denied.deps.offerCloseOld).not.toHaveBeenCalled();
+  });
+
+  it.each(['../x', 42, 'unknown', 'proc-cortex-9'])('continueSession(%j) → invalid', async (id) => {
+    const { deps, h } = make([rec('proc-cortex-9')]);
+    expect(await h.continueSession(id)).toBe('invalid');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('openParent focuses a live parent tab', async () => {
+    const { deps, h } = make([rec(ID), rec(PARENT, { tty: '/dev/ttys009' })], {
+      parentOf: () => ({ id: PARENT, agent: 'cortex', cwd: '/r' }),
+    });
+    expect(await h.openParent(ID)).toBe('focused');
+    expect(deps.focus).toHaveBeenCalledWith('/dev/ttys009');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('openParent resumes a closed parent where it ran', async () => {
+    const { deps, h } = make([rec(ID)], {
+      parentOf: () => ({ id: PARENT, agent: 'copilot', cwd: '/r/app' }),
+    });
+    expect(await h.openParent(ID)).toBe('reopened');
+    expect(deps.openCommand).toHaveBeenCalledWith(`cd '/r/app' && copilot --resume='${PARENT}'`);
+  });
+
+  it('openParent without a known parent does nothing', async () => {
+    const { deps, h } = make([rec(ID)]);
+    expect(await h.openParent(ID)).toBe('unknown');
+    expect(await h.openParent('../x')).toBe('invalid');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('renameSession / cleanTitle', () => {
+  it('flattens, trims and caps titles; non-strings are refused', () => {
+    expect(cleanTitle('  a\n\tb\u0007 c ')).toBe('a b c');
+    expect(cleanTitle('x'.repeat(100))).toHaveLength(80);
+    expect(cleanTitle('   ')).toBe('');
+    expect(cleanTitle(42)).toBeNull();
+  });
+
+  it('renames only known sessions with a valid title', () => {
+    const records = [rec('a')];
+    const rename = vi.fn();
+    const h = createIpcHandlers({
+      record: (id) => records.find((r) => r.sessionId === id),
+      focus: vi.fn(async () => 'ok' as const),
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      rename,
+    });
+    expect(h.renameSession('a', ' New name ')).toBe(true);
+    expect(h.renameSession('a', '')).toBe(true);
+    expect(h.renameSession('a', { x: 1 })).toBe(false);
+    expect(h.renameSession('../x', 'n')).toBe(false);
+    expect(h.renameSession('unknown', 'n')).toBe(false);
+    expect(rename.mock.calls).toEqual([
+      ['a', 'New name'],
+      ['a', ''],
+    ]);
+  });
+});
+
+describe('branchSession', () => {
+  const ID = '125ef8fc-afd7-487f-8a01-d9c8e09ab86c';
+  const base = (
+    records: SessionRecord[],
+    openCommand = vi.fn(async (_c: string) => 'opened' as const),
+  ) => ({
+    openCommand,
+    h: createIpcHandlers({
+      record: (id) => records.find((r) => r.sessionId === id),
+      focus: vi.fn(async () => 'ok' as const),
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      openCommand,
+      branchName: () => 'Auth (branch 1)',
+      now: () => new Date('2026-11-30T03:40:00Z'),
+    }),
+  });
+
+  it('opens a branch pinned to now, with no handover and no close offer', async () => {
+    const { h, openCommand } = base([rec(ID, { title: 'Auth' })]);
+    expect(await h.branchSession(ID)).toBe('opened');
+    const command = openCommand.mock.calls[0]?.[0] ?? '';
+    expect(command).toContain('NEXUS_LINK_KIND=branch');
+    expect(command).toContain("NEXUS_SESSION_TITLE='Auth (branch 1)'");
+    expect(command).toContain('--before 2026-11-30T03:40:00.000Z');
+  });
+
+  it('can branch the same session again and again', async () => {
+    const { h, openCommand } = base([rec(ID)]);
+    await h.branchSession(ID);
+    await h.branchSession(ID);
+    expect(openCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['../x', 42, 'unknown', 'proc-cortex-9'])('branchSession(%j) → invalid', async (id) => {
+    const { h, openCommand } = base([rec('proc-cortex-9')]);
+    expect(await h.branchSession(id)).toBe('invalid');
+    expect(openCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('listDocs / openDoc', () => {
+  it('lists docs for known sessions only and validates open requests', async () => {
+    const records = [rec('a')];
+    const listDocs = vi.fn(async () => []);
+    const openDoc = vi.fn(async () => 'opened' as const);
+    const h = createIpcHandlers({
+      record: (id) => records.find((r) => r.sessionId === id),
+      focus: vi.fn(async () => 'ok' as const),
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      listDocs,
+      openDoc,
+    });
+    expect(await h.listDocs('unknown')).toEqual([]);
+    expect(await h.listDocs('../x')).toEqual([]);
+    await h.listDocs('a');
+    expect(listDocs).toHaveBeenCalledTimes(1);
+    expect(await h.openDoc('a', 42)).toBe('invalid');
+    expect(await h.openDoc('../x', '/p.md')).toBe('invalid');
+    expect(await h.openDoc('a', '/p.md')).toBe('opened');
+    expect(openDoc).toHaveBeenCalledWith('a', '/p.md');
   });
 });

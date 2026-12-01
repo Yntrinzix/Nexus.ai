@@ -1,8 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { DocLinkGroup } from './core/docs';
 import {
   type BoardPush,
+  type BranchReply,
   CH,
+  type CloseReply,
+  type ContinueReply,
   type FocusReply,
+  type OpenDocReply,
+  type ParentReply,
   type SettingKey,
   type SettingsView,
 } from './shared/ipc';
@@ -19,11 +25,28 @@ const api = {
     };
   },
   focusSession: (id: string): Promise<FocusReply> => ipcRenderer.invoke(CH.focus, id),
-  dismissSession: (id: string): Promise<boolean> => ipcRenderer.invoke(CH.dismiss, id),
+  /** ✕ on a card: main asks, then closes the Terminal tab or hides the card. */
+  closeSession: (id: string): Promise<CloseReply> => ipcRenderer.invoke(CH.close, id),
+  /** Handover + same agent in a new window; main then offers to close this one. */
+  continueSession: (id: string): Promise<ContinueReply> => ipcRenderer.invoke(CH.continue, id),
+  /** A new session branched from this one; it recalls this one's history only when asked. */
+  branchSession: (id: string): Promise<BranchReply> => ipcRenderer.invoke(CH.branch, id),
+  /** Documents and knowledge behind a session, grouped. */
+  listDocs: (id: string): Promise<DocLinkGroup[]> => ipcRenderer.invoke(CH.docs, id),
+  /** Opens a listed document in VS Code (Markdown preview for ~/.ai docs). */
+  openDoc: (id: string, path: string): Promise<OpenDocReply> =>
+    ipcRenderer.invoke(CH.openDoc, id, path),
+  /** Your own card title; '' goes back to the automatic one. */
+  renameSession: (id: string, title: string): Promise<boolean> =>
+    ipcRenderer.invoke(CH.rename, id, title),
+  /** Jump to the parent's tab, or reopen it if it's closed. */
+  openParent: (id: string): Promise<ParentReply> => ipcRenderer.invoke(CH.openParent, id),
   getSettings: (): Promise<SettingsView> => ipcRenderer.invoke(CH.getSettings),
   setSetting: (key: SettingKey, value: boolean): Promise<boolean> =>
     ipcRenderer.invoke(CH.setSetting, key, value),
   openAutomationSettings: (): Promise<void> => ipcRenderer.invoke(CH.openAutomation),
+  /** Copies the session's resume command; resolves to it, or '' when there is none. */
+  copyResume: (id: string): Promise<string> => ipcRenderer.invoke(CH.copyResume, id),
 };
 
 contextBridge.exposeInMainWorld('nexus', api);

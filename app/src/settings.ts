@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { DismissKey } from './core/board';
 import { STATES } from './core/record';
-import { isSessionId } from './shared/ipc';
+import { cleanTitle, isSessionId } from './shared/ipc';
 
 export interface Bounds {
   x: number;
@@ -16,6 +16,8 @@ export interface Settings {
   notifyDetails: boolean;
   bounds?: Bounds;
   dismissed: Record<string, DismissKey>;
+  /** Archangel's own card titles by session id; they win over whatever the agent wrote. */
+  titles: Record<string, string>;
 }
 
 export interface LoadedSettings {
@@ -28,6 +30,7 @@ export const defaultSettings = (): Settings => ({
   keepOnTop: false,
   notifyDetails: false,
   dismissed: {},
+  titles: {},
 });
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -68,6 +71,16 @@ const parseDismissed = (value: unknown): Record<string, DismissKey> =>
       )
     : {};
 
+const parseTitles = (value: unknown): Record<string, string> =>
+  isObject(value)
+    ? Object.fromEntries(
+        Object.entries(value).flatMap(([id, raw]) => {
+          const title = isSessionId(id) ? cleanTitle(raw) : null;
+          return title ? [[id, title]] : [];
+        }),
+      )
+    : {};
+
 const safeJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
@@ -86,6 +99,7 @@ export const parseSettings = (text: string): Settings => {
     notifyDetails: data.notifyDetails === true,
     ...(bounds ? { bounds } : {}),
     dismissed: parseDismissed(data.dismissed),
+    titles: parseTitles(data.titles),
   };
 };
 

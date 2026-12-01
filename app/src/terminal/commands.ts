@@ -1,0 +1,80 @@
+/**
+ * Shell commands Nexus types into a new Terminal window. Pure and free of Node, because
+ * shared/ipc.ts (bundled into the sandboxed preload) uses them. Every value is single-quoted.
+ */
+
+const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+export const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+const agentName = (agent: string) => (agent === 'copilot' ? 'Copilot' : 'Cortex');
+
+/** First prompt for a continuation. The SessionStart hook already points the agent at the handover. */
+export const continuePrompt = (agent: string, id: string, title: string) =>
+  [
+    `Continuing from ${agentName(agent)} session ${id}${title ? ` ("${title}")` : ''}, whose context was getting long.`,
+    'The session-start hook points you at the handover for this branch when there is one: read it first.',
+    agent === 'cortex'
+      ? `For more detail, run: cortex conversations transcript --output=json ${id}`
+      : `The previous Copilot session id is ${id}.`,
+    'Then summarise where things stand in a few lines and ask me what is next.',
+  ].join(' ');
+
+/** `cd <cwd> && NEXUS_PREVIOUS_SESSION=<id> <agent> <prompt>`; null if anything can't be made safe. */
+export const continueCommand = (agent: string, cwd: string, parentId: string, title: string) => {
+  if (!SESSION_ID.test(parentId) || (agent !== 'cortex' && agent !== 'copilot') || !cwd)
+    return null;
+  const prompt = shellQuote(continuePrompt(agent, parentId, title));
+  const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
+  // The hook titles the new card after its parent; it would otherwise be the prompt's first words.
+  const name = `${title || parentId.slice(0, 8)} (cont.)`;
+  return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
+};
+
+/** Reopens a closed session where it ran. */
+export const resumeCommandIn = (agent: string, cwd: string, id: string) => {
+  if (!SESSION_ID.test(id) || (agent !== 'cortex' && agent !== 'copilot') || !cwd) return null;
+  const resume =
+    agent === 'copilot'
+      ? `copilot --resume=${shellQuote(id)}`
+      : `cortex --resume ${shellQuote(id)}`;
+  return `cd ${shellQuote(cwd)} && ${resume}`;
+};
+
+/** Where Nexus installs its recall helper; short, so the branch prompt stays readable. */
+export const RECALL = '~/.nexus/bin/recall.py';
+
+/**
+ * First prompt for a branch: the parent's history is not loaded (that's the point, to save tokens);
+ * the agent pulls only what a question needs, pinned to the moment of branching.
+ */
+export const branchPrompt = (agent: string, id: string, title: string, at: string) => {
+  const recall = (mode: string, extra = '') =>
+    `python3 ${RECALL} ${mode} ${agent} ${id}${extra} --before ${at}`;
+  return [
+    `You are a branch of ${agentName(agent)} session ${id}${title ? ` ("${title}")` : ''}, made at ${at}.`,
+    'Its history is NOT loaded, to save tokens. Use lazy recall:',
+    `(1) Now run \`${recall('index')}\` (my messages from it, one line each) and keep it as your topic index.`,
+    `(2) Before answering anything that may touch work from that session, or when I write "from parent:", run \`${recall('search', ' "<keywords>"')}\`. If nothing matches, try other words.`,
+    '(3) Use only what it returns, say where it came from (e.g. "from the parent, #154"), and if nothing relevant turns up, say so instead of guessing.',
+    '(4) Never load the whole parent transcript.',
+    'Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.',
+  ].join(' ');
+};
+
+/** `cd <cwd> && NEXUS_PREVIOUS_SESSION=<id> NEXUS_LINK_KIND=branch … <agent> <prompt>`; null if unsafe. */
+export const branchCommand = (
+  agent: string,
+  cwd: string,
+  parentId: string,
+  title: string,
+  at: string,
+  name: string,
+) => {
+  if (!SESSION_ID.test(parentId) || (agent !== 'cortex' && agent !== 'copilot') || !cwd)
+    return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at)) return null;
+  const prompt = shellQuote(branchPrompt(agent, parentId, title, at));
+  const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
+  return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
+};

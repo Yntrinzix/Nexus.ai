@@ -1,0 +1,224 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionRecord } from './core/record';
+import { createDocs, type DocsProbes } from './docs';
+
+const HOME = '/h';
+const CODE = '/Apps/code';
+
+const record = (over: Partial<SessionRecord> = {}): SessionRecord => ({
+  agent: 'cortex',
+  sessionId: 's1',
+  cwd: '/r/app',
+  repo: 'app',
+  branch: 'fix/MCS27-18-x',
+  ticket: 'MCS27-18',
+  title: '',
+  state: 'idle',
+  waitingFor: '',
+  tty: '',
+  termSessionId: '',
+  started: 0,
+  updated: 0,
+  ...over,
+});
+
+const AREAS = ['Knowledge', 'Tickets', 'docs', 'Forum'].map((area) => `/h/.ai/${area}`);
+
+const probes = (
+  files: string[],
+  logs: Record<string, string> = {},
+): DocsProbes & { launch: ReturnType<typeof vi.fn> } => {
+  const exists = new Set([...files, CODE]);
+  return {
+    // ~/.copilot/knowledge is a symlink to ~/.ai/Knowledge, as on the real machine.
+    realpath: async (path) => {
+      const real = path.replace(/^\/h\/\.copilot\/knowledge(?=\/|$)/, '/h/.ai/Knowledge');
+      return AREAS.includes(real) || exists.has(real) ? real : null;
+    },
+    mtime: async (path) => (path in logs ? 1 : null),
+    git: async (args) => {
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return '/r/app\n';
+      if (args.includes('--git-common-dir')) return '/r/app/.git\n';
+      if (args[0] === 'branch') return 'fix/MCS27-18-x\n';
+      if (args[0] === 'status') return ' M README.md\n';
+      return null;
+    },
+    readText: async (path) =>
+      logs[path] ??
+      (path.endsWith('/MCS27-18/progress.md')
+        ? '---\ndocs: [~/.ai/docs/estimate.md]\n---\n'
+        : null),
+    list: async (dir) => {
+      if (dir === '/h/.ai/Tickets')
+        return [
+          { name: '_sessions', isDir: true },
+          { name: 'Zespri', isDir: true },
+        ];
+      if (dir === '/h/.ai/Tickets/Zespri/MCS27-18')
+        return ['progress.md', 'handover-app.md', 'handover-app.prev.md', 'raw.json'].map(
+          (name) => ({ name, isDir: false }),
+        );
+      return [];
+    },
+    walk: async (dir) => files.filter((f) => f.startsWith(`${dir}/`)),
+    exists: async (path) => exists.has(path),
+    launch: vi.fn(async () => true),
+  };
+};
+
+describe('createDocs', () => {
+  const files = [
+    '/h/.ai/Tickets/Zespri/MCS27-18/progress.md',
+    '/h/.ai/docs/estimate.md',
+    '/h/.ai/Tickets/_sessions/app--fix_MCS27-18-x.md',
+    '/r/app/README.md',
+    '/h/.ai/Knowledge/k.md',
+  ];
+
+  it('gathers own, ticket, handover and repo docs', async () => {
+    const docs = createDocs({ home: HOME, vscode: CODE, probes: probes(files) });
+    const groups = await docs.list(
+      record({ docs: [{ path: '/h/.ai/Knowledge/k.md', kind: 'wrote', at: 1 }] }),
+    );
+    expect(groups.map((g) => [g.title, g.items.map((i) => i.path)])).toEqual([
+      ['Written by this session', ['/h/.ai/Knowledge/k.md']],
+      [
+        'Ticket documents',
+        [
+          '/h/.ai/Tickets/Zespri/MCS27-18/progress.md',
+          '/h/.ai/Tickets/Zespri/MCS27-18/handover-app.md',
+          '/h/.ai/docs/estimate.md',
+        ],
+      ],
+      ['Handover for this branch', ['/h/.ai/Tickets/_sessions/app--fix_MCS27-18-x.md']],
+      ['Changed in the repo (uncommitted)', ['/r/app/README.md']],
+    ]);
+  });
+
+  // Risk: the page asks VS Code to open an arbitrary file.
+  it('opens only paths it listed for that session, ~/.ai docs inside the ~/.ai window', async () => {
+    const p = probes(files);
+    const docs = createDocs({ home: HOME, vscode: CODE, probes: p });
+    expect(await docs.open('s1', '/h/.ai/docs/estimate.md')).toBe('not-listed');
+    await docs.list(record());
+    expect(await docs.open('s1', '/etc/passwd')).toBe('not-listed');
+    expect(await docs.open('other', '/h/.ai/docs/estimate.md')).toBe('not-listed');
+    expect(await docs.open('s1', '/h/.ai/docs/estimate.md')).toBe('opened');
+    expect(await docs.open('s1', '/r/app/README.md')).toBe('opened');
+    expect(p.launch.mock.calls).toEqual([
+      [CODE, ['/h/.ai', '/h/.ai/docs/estimate.md']],
+      [CODE, ['/r/app/README.md']],
+    ]);
+  });
+
+  it('reports a file deleted since listing, or VS Code not installed', async () => {
+    const present = new Set([...files, CODE]);
+    const p = { ...probes(files), exists: async (path: string) => present.has(path) };
+    const docs = createDocs({ home: HOME, vscode: CODE, probes: p });
+    await docs.list(record());
+    present.delete('/r/app/README.md');
+    expect(await docs.open('s1', '/r/app/README.md')).toBe('missing');
+    present.delete(CODE);
+    expect(await docs.open('s1', '/h/.ai/docs/estimate.md')).toBe('no-vscode');
+  });
+
+  it('finds docs named after, or mentioning, a ticket id taken from the title (no git, no ticket folder)', async () => {
+    const knowledge = [
+      '/h/.ai/harness/backups/old/mcs27-18-copy.md',
+      '/h/.ai/Knowledge/projects/mcs27-18-prod-retest-fail-2026-11-26.md',
+      '/h/.ai/Knowledge/sessions/triage.md',
+      '/h/.ai/Knowledge/other.md',
+    ];
+    const p = probes(knowledge);
+    const readText = async (path: string) =>
+      path.endsWith('triage.md')
+        ? 'Triage for MCS27-18 in PRD'
+        : path.endsWith('other.md')
+          ? 'unrelated'
+          : null;
+    const docs = createDocs({
+      home: HOME,
+      vscode: CODE,
+      probes: { ...p, git: async () => null, readText, list: async () => [] },
+    });
+    const groups = await docs.list(
+      record({ cwd: '/h/.copilot', ticket: '', branch: '', title: 'MCS27-18' }),
+    );
+    expect(groups.map((g) => [g.title, g.items.map((i) => i.path)])).toEqual([
+      [
+        'Named after the ticket',
+        ['/h/.ai/Knowledge/projects/mcs27-18-prod-retest-fail-2026-11-26.md'],
+      ],
+      ['Mentioning the ticket', ['/h/.ai/Knowledge/sessions/triage.md']],
+    ]);
+    expect(await docs.open('s1', '/h/.ai/Knowledge/sessions/triage.md')).toBe('opened');
+  });
+
+  it('never looks for a ticket id that could escape the Tickets folder', async () => {
+    const p = probes(files);
+    const list = vi.fn(p.list);
+    await createDocs({ home: HOME, vscode: CODE, probes: { ...p, list } }).list(
+      record({ ticket: '../x', branch: 'main', title: '' }),
+    );
+    expect(list).not.toHaveBeenCalled();
+  });
+});
+
+describe('backfill from the session log', () => {
+  const ID = '95080b16-e338-4860-b431-222ef96adb3b';
+  const LOG = `/h/.copilot/session-state/${ID}/events.jsonl`;
+  const start = (toolName: string, args: object, timestamp = '2026-12-01T00:00:00Z') =>
+    JSON.stringify({
+      type: 'tool.execution_start',
+      timestamp,
+      data: { toolName, arguments: args },
+    });
+
+  it('lists notes written before the hook watched, deduped through symlinks, notes only', async () => {
+    const log = [
+      start('create', { path: '/h/.ai/docs/Zespri/email.md' }),
+      start(
+        'brain-knowledge_add',
+        { category: 'project', name: 'node-22' },
+        '2026-12-01T00:05:00Z',
+      ),
+      start('edit', { path: '/h/.copilot/knowledge/projects/node-22.md' }),
+      start('view', { path: '/h/.copilot/skills/x/SKILL.md' }),
+      start('create', { path: '/h/.ai/docs/gone.md' }),
+    ].join('\n');
+    const files = [
+      '/h/.ai/docs/Zespri/email.md',
+      '/h/.ai/Knowledge/projects/node-22.md',
+      '/h/.copilot/skills/x/SKILL.md',
+    ];
+    const p = probes(files, { [LOG]: log });
+    p.walk = async (dir) =>
+      dir === '/h/.ai/Knowledge' ? ['/h/.ai/Knowledge/projects/node-22.md'] : [];
+    const docs = createDocs({ home: HOME, probes: p, vscode: CODE });
+    const groups = await docs.list(
+      record({ agent: 'copilot', sessionId: ID, ticket: '', branch: '', cwd: '/h' }),
+    );
+    const list = groups.flatMap((group) => group.items);
+    const wrote = list.filter((d) => d.kind === 'wrote').map((d) => d.path);
+    expect(wrote.sort()).toEqual([
+      '/h/.ai/Knowledge/projects/node-22.md',
+      '/h/.ai/docs/Zespri/email.md',
+    ]);
+    expect(list.some((d) => d.path.includes('SKILL.md') || d.path.includes('gone.md'))).toBe(false);
+    // Backfilled docs can be opened like any listed doc.
+    expect(await docs.open(ID, '/h/.ai/docs/Zespri/email.md')).toBe('opened');
+  });
+
+  it('ignores logs for ids that are not session ids', async () => {
+    const p = probes([], {
+      '/h/.copilot/session-state/../x/events.jsonl': start('create', { path: '/h/.ai/docs/a.md' }),
+    });
+    const docs = createDocs({ home: HOME, probes: p, vscode: CODE });
+    const groups = await docs.list(
+      record({ agent: 'copilot', sessionId: '../x', ticket: '', branch: '' }),
+    );
+    expect(groups.flatMap((group) => group.items).some((d) => d.path === '/h/.ai/docs/a.md')).toBe(
+      false,
+    );
+  });
+});

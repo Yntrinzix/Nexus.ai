@@ -128,6 +128,31 @@ class Robustness(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIsNone(self.run.record("s1"))
 
+    def test_continued_session_records_its_parent_once(self):
+        self.run.env["NEXUS_PREVIOUS_SESSION"] = "parent-1"
+        self.run.env["NEXUS_SESSION_TITLE"] = "Activate Overlord Feature (cont.)"
+        p = {"sessionId": "child-1", "cwd": "/tmp"}
+        self.run.fire("copilot", "userPromptSubmitted", dict(p, prompt="go"))
+        self.assertEqual(self.run.record("child-1")["previousSessionId"], "parent-1")
+        self.assertEqual(self.run.record("child-1")["title"], "Activate Overlord Feature (cont.)")
+        self.run.env["NEXUS_PREVIOUS_SESSION"] = "someone-else"  # later events never rewrite it
+        self.run.fire("copilot", "agentStop", p)
+        self.assertEqual(self.run.record("child-1")["previousSessionId"], "parent-1")
+
+    def test_branch_is_marked_as_a_branch(self):
+        self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_LINK_KIND="branch")
+        self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "b-1", "cwd": "/tmp", "prompt": "go"})
+        self.assertEqual(self.run.record("b-1")["linkKind"], "branch")
+        self.run.env.pop("NEXUS_LINK_KIND")
+        self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "c-1", "cwd": "/tmp", "prompt": "go"})
+        self.assertNotIn("linkKind", self.run.record("c-1"))
+
+    def test_bad_or_self_parent_is_ignored(self):
+        for parent, sid in (("../x", "c2"), ("c3", "c3")):
+            self.run.env["NEXUS_PREVIOUS_SESSION"] = parent
+            self.run.fire("copilot", "userPromptSubmitted", {"sessionId": sid, "cwd": "/tmp", "prompt": "go"})
+            self.assertNotIn("previousSessionId", self.run.record(sid))
+
     def test_end_for_unknown_session_writes_nothing(self):
         self.run.fire("copilot", "sessionEnd", {"sessionId": "ghost", "cwd": "/tmp"})
         self.assertLessEqual(set(self.run.files()), {".ghost.lock"})
@@ -342,6 +367,18 @@ class Pure(unittest.TestCase):
         self.assertEqual(status.apply({}, "tool", {}, 1)["state"], "thinking")
         self.assertEqual(status.apply({}, "notification", {"notification_type": "shell_completed"}, 1)["state"], "idle")
 
+    def test_state_since_moves_only_when_the_state_changes(self):
+        rec = status.apply({}, "prompt", {"prompt": "go"}, 100)
+        self.assertEqual((rec["state"], rec["stateSince"]), ("thinking", 100))
+        rec = status.apply(rec, "tool", {}, 200)  # tool calls mid-turn keep the clock
+        self.assertEqual((rec["stateSince"], rec["updated"]), (100, 200))
+        rec = status.apply(rec, "notification", {"notification_type": "permission_prompt"}, 300)
+        self.assertEqual((rec["state"], rec["stateSince"], rec["needsYouSince"]), ("needs-you", 300, 300))
+        rec = status.apply(rec, "tool", {}, 400)
+        self.assertEqual((rec["state"], rec["stateSince"]), ("thinking", 400))
+        rec = status.apply(rec, "prompt", {"prompt": "again"}, 500)  # thinking → thinking: same turn clock
+        self.assertEqual(rec["stateSince"], 400)
+
     def test_generic_dev_tty_is_never_stored(self):
         # Cortex hooks see TTY=/dev/tty, which names no tab; a dead pid forces the env fallback.
         old = os.environ.get("TTY")
@@ -460,6 +497,75 @@ class TtyDetection(unittest.TestCase):
         rec = self.run_main([(1, 0, "??"), (500, 1, "ttys021"), (800, 500, "ttys021")])
         self.assertEqual(rec["tty"], "/dev/ttys021")
         self.assertNotIn("innerTty", rec)
+
+
+
+
+
+class DocFreshness(unittest.TestCase):
+    """A save counts only when a ~/.ai file the tool event names changed just now."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old_ai = status.AI
+        status.AI = Path(self.tmp.name).resolve()
+        self.addCleanup(setattr, status, "AI", self.old_ai)
+        (status.AI / "Knowledge" / "projects").mkdir(parents=True)
+        (status.AI / "Tickets" / "Z" / "X-1").mkdir(parents=True)
+        self.k = status.AI / "Knowledge" / "projects" / "a.md"
+        self.t = status.AI / "Tickets" / "Z" / "X-1" / "progress.md"
+        self.k.write_text("k")
+        self.t.write_text("t")
+        self.now = int(time.time() * 1000)
+
+    def edit(self, path, tool="edit"):
+        return {"tool_name": tool, "tool_input": {"file_path": str(path)}}
+
+    def test_write_tools_stamp_their_area(self):
+        self.assertEqual(status.doc_stamps(self.edit(self.k), self.now), {"knowledgeSavedAt": self.now})
+        self.assertEqual(status.doc_stamps(self.edit(self.t), self.now), {"docsUpdatedAt": self.now})
+
+    def test_reading_an_old_file_never_counts(self):
+        old = time.time() - 600
+        os.utime(self.k, (old, old))
+        self.assertEqual(status.doc_stamps(self.edit(self.k, "read"), self.now), {})
+
+    def test_shell_command_counts_only_paths_that_changed(self):
+        old = time.time() - 600
+        os.utime(self.t, (old, old))
+        cmd = "cat >> %s <<EOF\nx\nEOF\ngrep -n state %s" % (self.k, self.t)
+        p = {"tool_name": "bash", "tool_input": {"command": cmd}}
+        self.assertEqual(status.doc_stamps(p, self.now), {"knowledgeSavedAt": self.now})
+
+    def test_copilot_string_tool_args_and_brain_mcp(self):
+        p = {"toolName": "bash", "toolArgs": json.dumps({"command": "echo x > %s" % self.t})}
+        self.assertEqual(status.doc_stamps(p, self.now), {"docsUpdatedAt": self.now})
+        self.assertEqual(status.doc_stamps({"toolName": "brain-knowledge_add"}, self.now), {"knowledgeSavedAt": self.now})
+
+    def test_outside_ai_and_missing_files_are_ignored(self):
+        other = Path(self.tmp.name) / "elsewhere.md"
+        other.write_text("x")
+        self.assertEqual(status.doc_stamps(self.edit(other), self.now), {})
+        self.assertEqual(status.doc_stamps(self.edit(status.AI / "Knowledge" / "gone.md"), self.now), {})
+        self.assertEqual(status.doc_stamps({"tool_input": "not json"}, self.now), {})
+
+
+    def test_doc_touches_split_writes_from_reads_and_skip_non_md(self):
+        old = time.time() - 600
+        os.utime(self.t, (old, old))
+        (status.AI / "Knowledge" / "notes.txt").write_text("x")
+        cmd = "cat >> %s <<EOF\nx\nEOF; grep -n state %s; cat %s" % (self.k, self.t, status.AI / "Knowledge" / "notes.txt")
+        touches = status.doc_touches({"tool_name": "bash", "tool_input": {"command": cmd}}, self.now)
+        self.assertEqual(touches, [(str(self.k), "wrote"), (str(self.t), "read")])
+
+    def test_remember_docs_keeps_newest_first_and_never_downgrades_a_write(self):
+        docs = status.remember_docs([], [("/a.md", "wrote"), ("/b.md", "read")], 1)
+        docs = status.remember_docs(docs, [("/a.md", "read")], 2)
+        self.assertEqual([(d["path"], d["kind"], d["at"]) for d in docs], [("/a.md", "wrote", 2), ("/b.md", "read", 1)])
+        many = status.remember_docs([], [("/%d.md" % i, "read") for i in range(60)], 3)
+        self.assertEqual(len(many), status.DOCS_MAX)
+        self.assertEqual(status.remember_docs([{"bad": 1}, "x"], [], 4), [])
 
 
 if __name__ == "__main__":

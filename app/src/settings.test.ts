@@ -22,7 +22,7 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-const DEFAULTS = { keepOnTop: false, notifyDetails: false, dismissed: {} };
+const DEFAULTS = { keepOnTop: false, notifyDetails: false, dismissed: {}, titles: {} };
 
 describe('parseSettings', () => {
   // Risk: a corrupt settings file crashes startup or turns Keep on Top on by accident
@@ -48,6 +48,7 @@ describe('parseSettings', () => {
       notifyDetails: true,
       bounds: { x: 0, y: 0, width: 400, height: 300 },
       dismissed: {},
+      titles: {},
     });
   });
 
@@ -74,7 +75,7 @@ describe('parseSettings', () => {
     const s = parseSettings(
       JSON.stringify({ evil: 1, keepOnTop: true, __proto__: { polluted: true } }),
     );
-    expect(Object.keys(s).sort()).toEqual(['dismissed', 'keepOnTop', 'notifyDetails']);
+    expect(Object.keys(s).sort()).toEqual(['dismissed', 'keepOnTop', 'notifyDetails', 'titles']);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
@@ -159,6 +160,7 @@ describe('readSettings / writeSettings', () => {
       notifyDetails: false,
       bounds: { x: 10, y: 20, width: 500, height: 400 },
       dismissed: { a: { state: 'needs-you', needsYouSince: null } },
+      titles: { a: 'My name' },
     };
     writeSettings(file, s);
     const call = vi.mocked(fs.writeFileSync).mock.calls[0];
@@ -214,5 +216,18 @@ describe('visibleBounds', () => {
 
   it('AC18 no displays → undefined', () => {
     expect(visibleBounds({ x: 0, y: 0, width: 400, height: 300 }, [])).toBeUndefined();
+  });
+});
+
+describe('titles', () => {
+  // Risk: a hand-edited or hostile settings file injects ids or multi-line titles.
+  it('keeps clean titles for valid ids and drops the rest', () => {
+    const parsed = parseSettings(
+      JSON.stringify({
+        titles: { a: '  Fix\nlogin  ', '../x': 'bad id', b: 42, c: '   ', d: 'x'.repeat(200) },
+      }),
+    );
+    expect(parsed.titles).toEqual({ a: 'Fix login', d: 'x'.repeat(80) });
+    expect(parseSettings('{"titles": []}').titles).toEqual({});
   });
 });

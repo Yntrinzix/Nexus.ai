@@ -1,4 +1,6 @@
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { copyFile, cp, mkdir, rm } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { build } from 'esbuild';
 
 // Match Electron 45.5.0: Chromium 156, Node 24.22 (QA-T0-008).
@@ -21,9 +23,21 @@ await Promise.all([
     platform: 'browser',
     format: 'iife',
     target: 'chrome156',
-    entryPoints: ['src/renderer.ts'],
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    minify: true,
+    entryPoints: ['src/ui/main.tsx'],
     outfile: `${outdir}/renderer.js`,
   }),
+  // Tailwind inlines the Geist @font-face rules; their url(./files/…) then resolves to build/files.
+  promisify(execFile)('node_modules/.bin/tailwindcss', [
+    '-i',
+    'src/ui/index.css',
+    '-o',
+    `${outdir}/style.css`,
+    '--minify',
+  ]),
+  cp('node_modules/@fontsource-variable/geist/files', `${outdir}/files`, { recursive: true }),
   copyFile('src/index.html', `${outdir}/index.html`),
-  copyFile('src/style.css', `${outdir}/style.css`),
+  copyFile('src/help.html', `${outdir}/help.html`),
 ]);

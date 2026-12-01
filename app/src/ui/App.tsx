@@ -1,0 +1,452 @@
+import { ArrowDownUp, Pin, Radar, ScanEye, Search, ShieldAlert, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { NexusApi } from '../preload';
+import type {
+  BranchReply,
+  CloseReply,
+  ContinueReply,
+  OpenDocReply,
+  ParentReply,
+  SettingKey,
+  SettingsView,
+} from '../shared/ipc';
+import {
+  type Bucket,
+  bannerFor,
+  countBuckets,
+  DENIED_TEXT,
+  EMPTY_TEXT,
+  FILTERS,
+  FIRST_RUN_TEXT,
+  focusOutcome,
+  isBucket,
+  isSortKey,
+  keepOrder,
+  matchesFilter,
+  matchesQuery,
+  NO_MATCH_TEXT,
+  rowModel,
+  SORTS,
+  type SortKey,
+  sortModels,
+  windowTitle,
+} from '../view';
+import {
+  applyFocusOutcome,
+  type BoardState,
+  dismissRow,
+  initialBoard,
+  neighbourOf,
+  receive,
+  setHover,
+} from './board-state';
+import { Button } from './components/ui/button';
+import { Skeleton } from './components/ui/skeleton';
+import { Toggle } from './components/ui/toggle';
+import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
+import { TONE } from './lib/tones';
+import { cn } from './lib/utils';
+import { SessionCard } from './session-card';
+import { Toast, useToast } from './toast';
+
+type Action =
+  | { type: 'state'; next: (state: BoardState) => BoardState }
+  | { type: 'push'; push: Parameters<typeof receive>[1] };
+
+const reducer = (state: BoardState, action: Action) =>
+  action.type === 'push' ? receive(state, action.push) : action.next(state);
+
+const CHIP_TONE: Record<Bucket, keyof typeof TONE> = {
+  waiting: 'waiting',
+  'your-turn': 'done',
+  thinking: 'thinking',
+  open: 'idle',
+  closed: 'closed',
+};
+
+const PREFS_KEY = 'nexus.board';
+
+interface Prefs {
+  sort: SortKey;
+  filters: Bucket[];
+}
+
+/** Sort and filters survive restarts; anything unreadable falls back to the defaults. */
+const loadPrefs = (): Prefs => {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
+    const data = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+    return {
+      sort: isSortKey(data.sort) ? data.sort : 'status',
+      filters: Array.isArray(data.filters) ? data.filters.filter(isBucket) : [],
+    };
+  } catch {
+    return { sort: 'status', filters: [] };
+  }
+};
+
+const SETTINGS: { key: SettingKey; label: string; icon: typeof Pin }[] = [
+  { key: 'keepOnTop', label: 'Keep on Top', icon: Pin },
+  { key: 'notifyDetails', label: 'Show details in notifications', icon: ScanEye },
+];
+
+const CONTINUE_TOAST: Record<ContinueReply, string> = {
+  opened: 'New terminal opened with the handover',
+  replaced: 'New terminal opened; previous one closed',
+  denied: 'Nexus isn’t allowed to control Terminal',
+  error: 'Couldn’t open a new terminal',
+  invalid: 'This session can’t be continued from Nexus',
+};
+
+const BRANCH_TOAST: Record<BranchReply, string> = {
+  opened: 'Branch opened in a new terminal',
+  denied: 'Nexus isn’t allowed to control Terminal',
+  error: 'Couldn’t open a new terminal',
+  invalid: 'This session can’t be branched from Nexus',
+};
+
+const DOC_TOAST: Partial<Record<OpenDocReply, string>> = {
+  missing: 'That document no longer exists',
+  'no-vscode': 'VS Code isn’t installed in /Applications',
+  error: 'Couldn’t open it in VS Code',
+  'not-listed': 'Reopen the list and try again',
+  invalid: 'Couldn’t open that document',
+};
+
+const PARENT_TOAST: Partial<Record<ParentReply, string>> = {
+  reopened: 'Parent session reopened in a new terminal',
+  denied: 'Nexus isn’t allowed to control Terminal',
+  error: 'Couldn’t open the parent session',
+  unknown: 'Nexus doesn’t know where the parent session ran',
+};
+
+const CLOSE_TOAST: Partial<Record<CloseReply, string>> = {
+  'not-found': 'That Terminal tab was already closed',
+  'still-running': 'Something in that tab is still running: close it in Terminal',
+  error: "Couldn't close that terminal",
+};
+
+export function App({ api }: { api: NexusApi }) {
+  const [state, dispatch] = useReducer(reducer, initialBoard);
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  const [query, setQuery] = useState('');
+  const { toast, show } = useToast();
+  const grid = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<string | null | undefined>(undefined);
+
+  const update = useCallback(
+    (next: (s: BoardState) => BoardState) => dispatch({ type: 'state', next }),
+    [],
+  );
+
+  useEffect(() => {
+    void api.getSettings().then(setSettings);
+    return api.onSessions((push) => {
+      dispatch({ type: 'push', push });
+      setSettings(push.settings);
+    });
+  }, [api]);
+
+  // mouseleave never fires if the window loses focus or hides with the pointer over the cards.
+  useEffect(() => {
+    const release = () => update((s) => setHover(s, false));
+    const onVisibility = () => document.hidden && release();
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [update]);
+
+  const models = useMemo(
+    () => state.shown.map((row) => rowModel(row, state.notFoundIds)),
+    [state.shown, state.notFoundIds],
+  );
+  const counts = useMemo(() => countBuckets(models), [models]);
+  const loaded = state.latest !== null;
+  const filters = useMemo(() => new Set(prefs.filters), [prefs.filters]);
+  // While hovered, cards on screen keep their place and stay even if they stop matching (AC39).
+  const onScreen = useRef<readonly string[]>([]);
+  const matching = models.filter(
+    (model) =>
+      (matchesFilter(model, filters) && matchesQuery(model, query)) ||
+      (state.hovering && onScreen.current.includes(model.id)),
+  );
+  const sorted = sortModels(matching, prefs.sort);
+  const visible = state.hovering ? keepOrder(onScreen.current, sorted) : sorted;
+  onScreen.current = visible.map((model) => model.id);
+  const banner = state.latest ? bannerFor(state.latest, state.focusDenied) : null;
+  const narrowed = filters.size > 0 || query.trim() !== '';
+
+  const savePrefs = (next: Prefs) => {
+    setPrefs(next);
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+    } catch {
+      // Storage full or unavailable: the choice still applies for this session.
+    }
+  };
+
+  useEffect(() => {
+    document.title = windowTitle(state.latest?.needsYouCount ?? 0);
+  }, [state.latest?.needsYouCount]);
+
+  // After ✕, keep keyboard focus among the cards: next, else previous, else the grid itself.
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (target === undefined) return;
+    pendingFocus.current = undefined;
+    const card = target
+      ? grid.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(target)}"]`)
+      : null;
+    (card ?? grid.current)?.focus({ preventScroll: true });
+  });
+
+  const focus = async (id: string) => {
+    const outcome = focusOutcome(await api.focusSession(id));
+    update((s) => applyFocusOutcome(s, id, outcome));
+  };
+
+  // ✕: main asks, then closes the tab or hides the card. Either way the card leaves at once.
+  const dismiss = async (id: string) => {
+    const neighbour = neighbourOf(
+      visible.map((model) => model.id),
+      id,
+    );
+    const reply = await api.closeSession(id);
+    const message = CLOSE_TOAST[reply];
+    if (message) show(message);
+    if (reply !== 'closed' && reply !== 'hidden') return;
+    // After the dialog, focus is back on the ✕ that was pressed, if it was pressed from the cards.
+    if (grid.current?.contains(document.activeElement)) pendingFocus.current = neighbour ?? null;
+    update((s) => dismissRow(s, id));
+  };
+
+  const continueSession = async (id: string) => show(CONTINUE_TOAST[await api.continueSession(id)]);
+
+  const branchSession = async (id: string) => show(BRANCH_TOAST[await api.branchSession(id)]);
+
+  const openDoc = async (id: string, path: string) => {
+    const message = DOC_TOAST[await api.openDoc(id, path)];
+    if (message) show(message);
+  };
+
+  const openParent = async (id: string) => {
+    const message = PARENT_TOAST[await api.openParent(id)];
+    if (message) show(message);
+  };
+
+  const copyResume = async (id: string) => {
+    const command = await api.copyResume(id);
+    show(command ? `Copied: ${command}` : 'No resume command for this session');
+  };
+
+  const toggle = (key: SettingKey, value: boolean) => {
+    setSettings((current) => (current ? { ...current, [key]: value } : current));
+    void api.setSetting(key, value);
+  };
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <div className="min-h-svh bg-[radial-gradient(ellipse_at_top,_var(--color-muted)_0%,_transparent_60%)]">
+        <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-6">
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/20">
+                <Radar className="size-5 text-primary" />
+              </div>
+              <div>
+                <h1 className="font-heading text-lg font-semibold tracking-tight">Nexus</h1>
+                <p className="text-xs text-muted-foreground">
+                  Every Copilot and Cortex terminal, and whether it needs you.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {SETTINGS.map(({ key, label, icon: Icon }) => (
+                <Tooltip key={key}>
+                  <TooltipTrigger asChild>
+                    <Toggle
+                      variant="outline"
+                      size="sm"
+                      aria-label={label}
+                      data-setting={key}
+                      pressed={settings?.[key] ?? false}
+                      onPressedChange={(pressed) => toggle(key, pressed)}
+                      className="data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+                    >
+                      <Icon className="size-4" />
+                    </Toggle>
+                  </TooltipTrigger>
+                  <TooltipContent>{label}</TooltipContent>
+                </Tooltip>
+              ))}
+            </div>
+          </header>
+
+          {banner && (
+            <div
+              role="status"
+              className={cn(
+                'banner flex items-center gap-3 rounded-xl border px-4 py-3 text-sm',
+                banner === 'denied'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : 'border-border bg-card/60 text-muted-foreground',
+              )}
+            >
+              <ShieldAlert className="size-4 shrink-0" />
+              <span className="flex-1">{banner === 'denied' ? DENIED_TEXT : FIRST_RUN_TEXT}</span>
+              {banner === 'denied' && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void api.openAutomationSettings()}
+                >
+                  Open Automation Settings
+                </Button>
+              )}
+            </div>
+          )}
+
+          <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-56 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  type="search"
+                  aria-label="Search sessions"
+                  placeholder="Search title, repo, branch, ticket…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => event.key === 'Escape' && setQuery('')}
+                  className="h-8 w-full rounded-lg border border-input bg-card/60 pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setQuery('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </div>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <ArrowDownUp className="size-4" />
+                <span className="sr-only">Sort</span>
+                <select
+                  aria-label="Sort"
+                  value={prefs.sort}
+                  onChange={(event) =>
+                    isSortKey(event.target.value) &&
+                    savePrefs({ ...prefs, sort: event.target.value })
+                  }
+                  className="h-8 rounded-lg border border-input bg-card/60 px-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {SORTS.map(({ key, label }) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <ToggleGroup
+                type="multiple"
+                variant="outline"
+                size="sm"
+                aria-label="Filter by state"
+                value={prefs.filters}
+                onValueChange={(next) => savePrefs({ ...prefs, filters: next.filter(isBucket) })}
+                className="flex-wrap"
+              >
+                {FILTERS.map(({ bucket, label }) => {
+                  const tone = TONE[CHIP_TONE[bucket]];
+                  return (
+                    <ToggleGroupItem
+                      key={bucket}
+                      value={bucket}
+                      data-filter={bucket}
+                      aria-label={`${label} (${counts[bucket]})`}
+                      className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-foreground"
+                    >
+                      <span className={cn('inline-flex size-2 rounded-full', tone.dot)} />
+                      {label}
+                      <span className="tabular-nums text-muted-foreground">{counts[bucket]}</span>
+                    </ToggleGroupItem>
+                  );
+                })}
+              </ToggleGroup>
+              {narrowed && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-muted-foreground"
+                  onClick={() => {
+                    setQuery('');
+                    savePrefs({ ...prefs, filters: [] });
+                  }}
+                >
+                  Show all
+                </Button>
+              )}
+              <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                {loaded ? `${visible.length} of ${models.length}` : ''}
+              </span>
+            </div>
+          </section>
+
+          {!loaded ? (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-40 rounded-xl" />
+              ))}
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="empty flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/60 py-14 text-center">
+              <p className="text-sm font-medium">
+                {models.length === 0 ? EMPTY_TEXT : NO_MATCH_TEXT}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {models.length === 0
+                  ? 'Running Copilot and Cortex terminals appear here, including ones started before Nexus.'
+                  : 'Clear the search or filters to see every session.'}
+              </p>
+            </div>
+          ) : (
+            <section
+              ref={grid}
+              tabIndex={-1}
+              aria-label="Agent sessions"
+              className="cards grid gap-4 outline-none md:grid-cols-2 xl:grid-cols-3"
+              onMouseEnter={() => update((s) => setHover(s, true))}
+              onMouseLeave={() => update((s) => setHover(s, false))}
+            >
+              {visible.map((model) => (
+                <SessionCard
+                  key={model.id}
+                  model={model}
+                  onFocus={(id) => void focus(id)}
+                  onDismiss={(id) => void dismiss(id)}
+                  onCopyResume={(id) => void copyResume(id)}
+                  onContinue={(id) => void continueSession(id)}
+                  onOpenParent={(id) => void openParent(id)}
+                  onRename={(id, title) => void api.renameSession(id, title)}
+                  onBranch={(id) => void branchSession(id)}
+                  onListDocs={api.listDocs}
+                  onOpenDoc={(id, path) => void openDoc(id, path)}
+                />
+              ))}
+            </section>
+          )}
+        </div>
+      </div>
+      <Toast message={toast} />
+    </TooltipProvider>
+  );
+}
