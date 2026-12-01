@@ -401,6 +401,26 @@ def lock_session(lock_path, tries=3):
     return fd
 
 
+def overlord_launch(role):
+    """True once for the session Nexus launched as Overlord.
+
+    Nexus writes a one-time code to $NEXUS_HOME/overlord.launch and passes NEXUS_ROLE=overlord:<code>. The first
+    session presenting it claims it and the file is removed, so agents Overlord starts (which inherit the variable)
+    stay ordinary sessions instead of disappearing from the board.
+    """
+    m = re.fullmatch(r"overlord:([0-9a-f]{10,64})", role)
+    path = HOME / "overlord.launch"
+    if not m:
+        return False
+    try:
+        if path.read_text().strip() != m.group(1):
+            return False
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def main(argv):
     if len(argv) < 1:
         return
@@ -453,7 +473,7 @@ def main(argv):
             }
             if inner and inner != tty:  # informational: the nested pty the agent actually runs on
                 rec["innerTty"] = inner
-            if os.environ.get("NEXUS_ROLE") == "overlord":  # set by Nexus "Activate Overlord": pinned, not listed
+            if overlord_launch(os.environ.get("NEXUS_ROLE", "")):  # Nexus "Activate Overlord": pinned, not listed
                 rec["role"] = "overlord"
                 rec["title"] = "Overlord"
             parent = os.environ.get("NEXUS_PREVIOUS_SESSION", "")

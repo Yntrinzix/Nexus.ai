@@ -71,14 +71,14 @@ class WorthALook(Sandbox):
         jira = {"source": "jira", "client": "Zespri", "ticket": "MCS27-5", "jira_status": "Done", "jira_category": "done",
                 "summary": "S", "url": ""}
         w = self.worth(facts(src("tickets:Zespri:jira", [jira]), src("git", [git("zespri-mcs-ui", "fix/MCS27-5-x", ahead=2)])))
-        self.assertIn("worth:done-unpushed:MCS27-5", w)
-        self.assertIn("zespri-mcs-ui", w["worth:done-unpushed:MCS27-5"]["text"])
+        self.assertIn("worth:done-unpushed:MCS27-5:zespri-mcs-ui", w)
+        self.assertIn("zespri-mcs-ui", w["worth:done-unpushed:MCS27-5:zespri-mcs-ui"]["text"])
 
     # Risk: orch marks the note done, the brief drops it, and the unpushed branch is never mentioned again
     def test_AC67_locally_closed_ticket_with_dirty_branch_is_flagged(self):
         closed = {"source": "closed", "client": "Zespri", "ticket": "MCS27-6", "state": "done"}
         w = self.worth(facts(src("closed", [closed]), src("git", [git("zespri-mcs-api", "feat/MCS27-6-y", dirty=True)])))
-        self.assertIn("worth:done-unpushed:MCS27-6", w)
+        self.assertIn("worth:done-unpushed:MCS27-6:zespri-mcs-api", w)
 
     def test_AC66_done_and_clean_is_not_flagged(self):
         closed = {"source": "closed", "client": "Zespri", "ticket": "MCS27-6", "state": "done"}
@@ -100,6 +100,27 @@ class WorthALook(Sandbox):
         w = self.worth(facts(src("prs", [pr(1, 3), pr(2, 2), pr(3, 5, review="REVIEW_REQUIRED")])))
         self.assertEqual(list(w), ["worth:approved-unmerged:api#1"])
         self.assertEqual(w["worth:approved-unmerged:api#1"]["url"], "https://github.com/o/api/pull/1")
+
+    # QA-005: two repos on one done ticket must not share an id
+    def test_AC66_done_unpushed_ids_include_the_repo(self):
+        closed = {"source": "closed", "client": "Zespri", "ticket": "MCS27-6", "state": "done"}
+        w = self.worth(facts(src("closed", [closed]), src("git", [git("zespri-mcs-ui", "feat/MCS27-6-a", ahead=1),
+                                                                   git("zespri-mcs-api", "feat/MCS27-6-b", ahead=1)])))
+        self.assertEqual(sorted(w), ["worth:done-unpushed:MCS27-6:zespri-mcs-api", "worth:done-unpushed:MCS27-6:zespri-mcs-ui"])
+
+    # QA-008: a branch in another client's repo that happens to carry the same key
+    def test_AC66_done_unpushed_matches_the_client(self):
+        closed = {"source": "closed", "client": "Zespri", "ticket": "MCS27-6", "state": "done"}
+        other = git("qriousgpt", "feat/MCS27-6-x", ahead=1, client="Qrious")
+        self.assertEqual(self.worth(facts(src("closed", [closed]), src("git", [other]))), {})
+
+    # QA-006: updated_at is last activity, not approval time; say so
+    def test_AC66_approved_wording_says_no_activity(self):
+        p = {"source": "pr", "repo": "api", "client": "Zespri", "ticket": "No ticket", "number": 1, "title": "T",
+             "role": "yours", "review": "APPROVED", "url": "", "updated_at": days_ago(4) + "T00:00:00Z",
+             "worktree": False, "parent": None}
+        text = self.worth(facts(src("prs", [p])))["worth:approved-unmerged:api#1"]["text"]
+        self.assertIn("approved, no activity for 4d", text)
 
     def test_AC66_missing_linked_doc(self):
         n = {"source": "progress", "client": "Zespri", "ticket": "MCS27-7", "state": "in-review", "updated": days_ago(1),
@@ -141,6 +162,15 @@ class GatherForWorth(Sandbox):
         items = [i for s in self.gather().gather({"timeout_s": 5, "repo_clients": {}, "ticket_sources": []})["sources"]
                  for i in s["items"] if i.get("ticket") == "MCS27-9" and i.get("source") == "progress"]
         self.assertEqual(items[0]["docs_missing"], ["~/nope-%s.md" % os.getpid()])
+
+    # QA-004: URLs, quoted entries and commas inside quotes are not missing files
+    def test_AC66_docs_urls_quotes_and_commas(self):
+        d = self.ticket("Zespri", "MCS27-8", 'state: x\ndocs: [https://zespriqa.atlassian.net/wiki/x, "a, b.md", \'q.md\', gone.md]')
+        (d / "a, b.md").write_text("x")
+        (d / "q.md").write_text("x")
+        items = [i for s in self.gather().gather({"timeout_s": 5, "repo_clients": {}, "ticket_sources": []})["sources"]
+                 for i in s["items"] if i.get("ticket") == "MCS27-8" and i.get("source") == "progress"]
+        self.assertEqual(items[0]["docs_missing"], ["gone.md"])
 
     def test_AC67_closed_source_lists_closed_tickets(self):
         self.ticket("Zespri", "MCS27-1", "state: done")
@@ -193,6 +223,13 @@ class NexusStatus(Sandbox):
         after = sorted(p.name for p in self.ai.rglob("*")) + sorted(p.name for p in self.nexus.rglob("*"))
         self.assertEqual(before, after)
 
+    # QA-009: a bad clock override must not break "never fatal"
+    def test_AC68_bad_clock_override_falls_back_to_now(self):
+        self.env["NEXUS_BRIEF_NOW"] = "not-a-date"
+        (self.ai / "Briefs" / "2026-12-01.brief.json").write_text(json.dumps({"needs": []}))  # so today() is read
+        r = self.run_status("--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_AC68_install_links_nexus_status(self):
         with tempfile.TemporaryDirectory() as agents:
             env = dict(self.env, NEXUS_LAUNCHAGENTS=agents, NEXUS_NO_LAUNCHCTL="1")
@@ -220,15 +257,29 @@ class OverlordRole(unittest.TestCase):
                        input=json.dumps(payload), capture_output=True, text=True, env=dict(self.base, **env), timeout=20)
         return json.loads((self.home / "sessions" / ("%s.json" % sid)).read_text())
 
+    def launch_code(self, code="c0ffee1234"):
+        (self.home / "overlord.launch").write_text(code)
+        return "overlord:" + code
+
     def test_AC69_overlord_role_is_recorded_and_titled(self):
-        rec = self.fire("ov1", NEXUS_ROLE="overlord")
+        rec = self.fire("ov1", NEXUS_ROLE=self.launch_code())
         self.assertEqual(rec.get("role"), "overlord")
         self.assertEqual(rec.get("title"), "Overlord")
+        self.assertFalse((self.home / "overlord.launch").exists(), "the code is one-time")
+
+    # QA-003: agents Overlord starts inherit NEXUS_ROLE; they must not become "Overlord" and vanish from the board
+    def test_AC69_inherited_role_is_ignored_once_the_code_is_used(self):
+        role = self.launch_code()
+        self.assertEqual(self.fire("ov1", NEXUS_ROLE=role).get("role"), "overlord")
+        child = self.fire("child", NEXUS_ROLE=role)
+        self.assertNotIn("role", child)
+        self.assertNotEqual(child.get("title"), "Overlord")
 
     def test_AC69_other_values_are_ignored(self):
-        for value in ("Overlord", "admin", "overlord; rm -rf /"):
+        self.launch_code("abcdef1234")
+        for value in ("overlord", "Overlord", "admin", "overlord:wrongcode1", "overlord:abcdef1234; rm -rf /"):
             rec = self.fire("x-%d" % abs(hash(value)), NEXUS_ROLE=value)
-            self.assertNotIn("role", rec)
+            self.assertNotIn("role", rec, value)
 
 
 if __name__ == "__main__":

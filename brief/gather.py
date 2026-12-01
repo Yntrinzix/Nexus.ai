@@ -134,11 +134,19 @@ def notes():
                 yield p, frontmatter(p.read_text(errors="replace"))
 
 
+DOC_ENTRY = re.compile(r'\s*(?:"([^"]*)"|\'([^\']*)\'|([^,]+))')  # quoted entries may hold commas
+URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
+
+
 def missing_docs(note_path, raw):
-    """`docs:` entries ([a, b]; ~/…, absolute, or relative to the ticket folder) that don't exist (AC66)."""
+    """`docs:` entries ([a, b]; ~/…, absolute, or relative to the ticket folder) that don't exist (AC66).
+
+    URLs aren't files, so they're never "missing"; quoted entries keep any commas inside them.
+    """
     out = []
-    for entry in (e.strip() for e in raw.strip().strip("[]").split(",")):
-        if not entry:
+    for m in DOC_ENTRY.finditer(raw.strip().strip("[]")):
+        entry = next(g for g in m.groups() if g is not None).strip()
+        if not entry or URL.match(entry):
             continue
         path = Path(os.path.expanduser(entry))
         if not path.is_absolute():

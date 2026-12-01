@@ -26,8 +26,10 @@ def ai_home():
 
 
 def today():
-    fixed = os.environ.get("NEXUS_BRIEF_NOW")
-    return (datetime.datetime.fromisoformat(fixed) if fixed else datetime.datetime.now()).date().isoformat()
+    try:
+        return datetime.datetime.fromisoformat(os.environ["NEXUS_BRIEF_NOW"]).date().isoformat()
+    except (KeyError, ValueError):  # unset or malformed override: the real date
+        return datetime.date.today().isoformat()
 
 
 def read_json(path):

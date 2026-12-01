@@ -118,9 +118,12 @@ def worth_lines(items, now):
         if key in (None, "", "No ticket"):
             m = TICKET.search(g.get("branch") or "")
             key = m.group(1) if m else None
-        if key in done and ((g.get("ahead") or 0) > 0 or g.get("dirty")):
+        owner = (done.get(key) or {}).get("client")
+        same_client = owner in (None, "", "Unassigned") or g.get("client") in (None, "", "Unassigned", owner)
+        if key in done and same_client and ((g.get("ahead") or 0) > 0 or g.get("dirty")):
             work = "%s unpushed" % g["ahead"] if g.get("ahead") else "uncommitted work"
-            out.append(line("worth:done-unpushed:" + key, sig(g.get("head"), g.get("ahead"), g.get("last_change_ts")),
+            repo = "%s/%s" % (g.get("parent"), g.get("repo")) if g.get("worktree") and g.get("parent") else g.get("repo")
+            out.append(line("worth:done-unpushed:%s:%s" % (key, repo), sig(g.get("head"), g.get("ahead"), g.get("last_change_ts")),
                             g.get("client"), key, "%s is done, but %s `%s` still has %s" % (key, g.get("repo"), g.get("branch"), work),
                             g.get("last_commit_days") or 0))
     for n in items.get("progress", []):
@@ -137,7 +140,7 @@ def worth_lines(items, now):
         if p.get("role") != "review requested" and (p.get("review") or "").upper() == "APPROVED" and age >= APPROVED_STALE_DAYS:
             ref = "%s#%s" % (p.get("repo"), p.get("number"))
             out.append(line("worth:approved-unmerged:" + ref, sig(p.get("updated_at")), p.get("client"), p.get("ticket"),
-                            "%s PR #%s approved %dd ago, not merged" % (p.get("repo"), p.get("number"), age), age, p.get("url", "")))
+                            "%s PR #%s approved, no activity for %dd, not merged" % (p.get("repo"), p.get("number"), age), age, p.get("url", "")))
     return out
 
 
