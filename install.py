@@ -187,10 +187,16 @@ def brief(uninstall, dry):
             target.unlink()
         return 0
     data = plistlib.dumps(brief_plist())
+    config = Path(os.environ.get("NEXUS_AI_HOME") or Path.home() / ".ai") / "Briefs" / "config.json"
     if dry:
         sys.stdout.write(data.decode())
+        if not config.exists():
+            print("would write %s (facts only, no AI)" % config)
         print("Dry run: nothing written.")
         return 0
+    if not config.exists():  # facts only until Archangel picks an AI; an existing choice is never overwritten
+        write_atomic(config, json.dumps({"provider": "none", "fallback": []}, indent=2) + "\n")
+        print("wrote %s (facts only, no AI)" % config)
     if target.exists() and target.read_bytes() == data:
         print("Nothing to change: the brief job is already installed.")
         return 0

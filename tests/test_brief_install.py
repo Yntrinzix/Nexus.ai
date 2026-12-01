@@ -1,5 +1,6 @@
 import fcntl
 import io
+import json
 import os
 import plistlib
 import shutil
@@ -102,6 +103,18 @@ class BriefInstall(unittest.TestCase):
         first = self.h.plist.read_bytes()
         self.h.run("--brief")
         self.assertEqual(plistlib.loads(self.h.plist.read_bytes()), plistlib.loads(first))
+
+    # Risk: with no config, every brief opens with a "No config" warning; and reinstall must never clobber choices
+    def test_AC5_install_seeds_facts_only_config_once(self):
+        cfg = Path(self.h.env["NEXUS_AI_HOME"]) / "Briefs" / "config.json"
+        self.h.run("--brief", "--dry-run")
+        self.assertFalse(cfg.exists())
+        self.h.run("--brief")
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["provider"], "none")
+        cfg.write_text(json.dumps({"provider": "copilot", "fallback": ["none"]}))
+        self.h.run("--brief")
+        self.assertEqual(json.loads(cfg.read_text())["provider"], "copilot")
 
     # Risk: Mac asleep at 08:30 and a blocking key means the brief never catches up
     def test_AC13_no_keys_that_block_catch_up(self):
