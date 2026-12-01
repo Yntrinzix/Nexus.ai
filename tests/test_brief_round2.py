@@ -348,5 +348,52 @@ class GitAges(Sandbox):
         self.assertTrue(item["head"])
 
 
+class JiraSync(Sandbox):
+    """AC65: `orch sync-jira` refreshes progress.md before the brief reads it."""
+
+    def fake_orch(self, body):
+        bin_ = self.ai / "harness" / "bin"
+        bin_.mkdir(parents=True)
+        orch = bin_ / "orch"
+        orch.write_text("#!/bin/sh\n" + body)
+        orch.chmod(0o755)
+        return orch
+
+    def cfg(self):
+        return {"timeout_s": 5, "repo_clients": {}, "ticket_sources": [
+            {"client": "Zespri", "type": "jira", "site": "zespriqa.atlassian.net", "credential": "orch-jira-Zespri"}]}
+
+    # Risk: the brief reads notes before they're refreshed, so it shows yesterday's status
+    def test_AC65_sync_runs_first_with_the_client(self):
+        log = self.ai / "orch.log"
+        self.fake_orch('echo "$@" > "%s"\necho "sync-jira: 3 ticket(s)"\n' % log)
+        gather = load("gather")
+        facts = gather.gather(self.cfg())
+        self.assertEqual(facts["sources"][0]["name"], "jira sync")
+        self.assertTrue(facts["sources"][0]["ok"])
+        self.assertEqual(log.read_text().split(), ["sync-jira", "--client", "Zespri"])
+
+    # Risk: an expired token in orch stops the whole brief
+    def test_AC65_sync_failure_is_a_cross_and_the_brief_still_gathers(self):
+        self.fake_orch('echo "no Jira credentials for Zespri" >&2\nexit 1\n')
+        gather = load("gather")
+        facts = gather.gather(self.cfg())
+        sync = facts["sources"][0]
+        self.assertFalse(sync["ok"])
+        self.assertIn("no Jira credentials", sync["reason"])
+        self.assertIn("progress", [s["name"] for s in facts["sources"]])
+
+    def test_AC65_missing_orch_is_a_cross(self):
+        gather = load("gather")
+        sync = gather.gather(self.cfg())["sources"][0]
+        self.assertFalse(sync["ok"])
+        self.assertIn("orch", sync["reason"])
+
+    def test_AC65_no_jira_source_means_no_sync(self):
+        gather = load("gather")
+        names = [s["name"] for s in gather.gather({"timeout_s": 5, "repo_clients": {}, "ticket_sources": []})["sources"]]
+        self.assertNotIn("jira sync", names)
+
+
 if __name__ == "__main__":
     unittest.main()

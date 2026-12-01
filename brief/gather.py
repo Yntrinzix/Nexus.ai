@@ -27,6 +27,7 @@ FIELD_MAX = 240  # progress.md fields can be paragraphs; the brief and the AI pr
 CLOSED = {"done", "cancelled", "canceled", "closed", "resolved", "rejected"}
 CMD_TIMEOUT = 10  # per command; each_repo stops starting repos at half the source budget, so it fits
 DEADLINE_SHARE = 0.5
+SYNC_TIMEOUT = 25  # inside the 30 s source budget
 
 
 def ai_home():
@@ -238,8 +239,34 @@ def unsupported(entry):
     return fn
 
 
+def jira_sync(clients):
+    """`orch sync-jira` per client: refreshes progress.md state/next/jira/updated from Jira, before we read them (AC65)."""
+    def fn(cfg):
+        orch = ai_home() / "harness" / "bin" / "orch"
+        if not orch.exists():
+            raise RuntimeError("orch not found at %s" % orch)
+        errors, done = [], []
+        for client in clients:
+            try:
+                rc, out, err = procs.run([str(orch), "sync-jira", "--client", client], str(ai_home()), SYNC_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                errors.append("%s: timed out after %ss" % (client, SYNC_TIMEOUT))
+                continue
+            if rc:
+                errors.append("%s: %s" % (client, ((err or out).strip().splitlines() or ["exit %s" % rc])[-1]))
+            else:
+                done.append(client)
+        if errors and not done:
+            raise RuntimeError("; ".join(errors))
+        return Partial([], errors)
+    return fn
+
+
 def sources(cfg):
-    out = [
+    clients = sorted({e.get("client") for e in cfg.get("ticket_sources") or []
+                      if isinstance(e, dict) and e.get("type") == "jira" and e.get("client")})
+    out = [("jira sync", jira_sync(clients))] if clients else []
+    out += [
         ("progress", source_progress),
         ("git", lambda c: each_repo(c, git_state)),
         ("verify", lambda c: each_repo(c, verify_state, include_worktrees=False)),
