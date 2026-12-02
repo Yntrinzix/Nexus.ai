@@ -12,6 +12,7 @@ import {
   FolderGit2,
   Gauge,
   GitBranch,
+  Info,
   NotebookPen,
   Pencil,
   Split,
@@ -166,38 +167,14 @@ export function SessionCard({
             {NOT_FOUND_TEXT}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="repo flex min-w-0 items-center gap-1">
-                <FolderGit2 className="size-3.5 shrink-0" />
-                <span className="truncate">{model.repo || 'unknown folder'}</span>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent className="font-mono text-[11px]">
-              {model.cwd || 'unknown folder'}
-            </TooltipContent>
-          </Tooltip>
-          {model.branch && (
-            <span className="flex min-w-0 items-center gap-1">
-              <GitBranch className="size-3.5 shrink-0" />
-              <span className="max-w-[12rem] truncate font-mono" title={model.branch}>
-                {model.branch}
-              </span>
-            </span>
-          )}
-          {!model.inState && (
-            <span className="age ml-auto flex items-center gap-1 tabular-nums">
-              <Timer className="size-3.5" />
-              {model.age}
-            </span>
-          )}
-        </div>
-        <LineageLine model={model} onOpenParent={onOpenParent} />
+        {!model.inState && (
+          <span className="age flex items-center gap-1 tabular-nums">
+            <Timer className="size-3.5" />
+            {model.age}
+          </span>
+        )}
         <TicketLine model={model} />
-        <RepoLine model={model} />
         <DocsLine model={model} />
-        <ContextLine model={model} />
         {model.guess && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -252,6 +229,7 @@ export function SessionCard({
             <Copy />
           </IconAction>
         )}
+        <InfoAction model={model} onOpenParent={onOpenParent} />
         <span className="ml-auto truncate font-mono text-[10px] text-muted-foreground/60">
           {model.id.startsWith('proc-') ? model.id : model.id.slice(0, 8)}
         </span>
@@ -564,6 +542,66 @@ function IconAction({
       </TooltipTrigger>
       <TooltipContent className="max-w-64">{tip}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/** Folder, git branch, lineage, repo state and context use, kept off the card face. */
+function InfoAction({
+  model,
+  onOpenParent,
+}: {
+  model: RowModel;
+  onOpenParent: (id: string) => void;
+}) {
+  return (
+    <Popover>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              size="icon-sm"
+              variant="secondary"
+              aria-label="Session info"
+              className="info [&_svg]:size-3.5"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={stopKeys}
+            >
+              <Info />
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-64">
+          Folder, branch, lineage, verify and context for this session
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        align="start"
+        className="info-popup flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2.5 text-xs text-muted-foreground"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span
+            className="repo flex min-w-0 items-center gap-1"
+            title={model.cwd || 'unknown folder'}
+          >
+            <FolderGit2 className="size-3.5 shrink-0" />
+            <span className="truncate">{model.repo || 'unknown folder'}</span>
+          </span>
+          {model.branch && (
+            <span className="flex min-w-0 items-center gap-1">
+              <GitBranch className="size-3.5 shrink-0" />
+              <span className="max-w-[14rem] truncate font-mono" title={model.branch}>
+                {model.branch}
+              </span>
+            </span>
+          )}
+        </div>
+        <LineageLine model={model} onOpenParent={onOpenParent} />
+        <RepoLine model={model} />
+        <ContextLine model={model} />
+      </PopoverContent>
+    </Popover>
   );
 }
 

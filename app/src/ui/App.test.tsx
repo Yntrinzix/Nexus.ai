@@ -142,6 +142,13 @@ const grid = () => document.querySelector<HTMLElement>('.cards');
 const ids = () =>
   [...document.querySelectorAll<HTMLElement>('.session-card')].map((card) => card.dataset.id);
 const card = (id: string) => document.querySelector<HTMLElement>(`.session-card[data-id="${id}"]`);
+/** Opens a card's Info popover and returns it; the rows it holds are off the card face. */
+const info = async (id: string) => {
+  fireEvent.click(within(card(id) as HTMLElement).getByRole('button', { name: 'Session info' }));
+  await settle();
+  const popups = document.querySelectorAll<HTMLElement>('.info-popup');
+  return popups[popups.length - 1] as HTMLElement;
+};
 const dismissButton = (id: string) =>
   card(id)?.querySelector<HTMLButtonElement>('.dismiss') ?? null;
 const banner = () => document.querySelector<HTMLElement>('.banner');
@@ -205,7 +212,7 @@ describe('renderer', () => {
     );
     const a = card('a') as HTMLElement;
     expect(within(a).getByText('Copilot')).toBeTruthy();
-    expect(a.querySelector('.repo')?.textContent).toBe('nexus');
+    expect((await info('a')).querySelector('.repo')?.textContent).toBe('nexus');
     expect(a.querySelector('.title')?.textContent).toBe('title-a');
     expect(a.querySelector('.age')?.textContent).toBe('waiting 2m');
     expect(a.querySelector('.waiting')?.textContent).toBe('Allow shell?');
@@ -276,16 +283,18 @@ describe('renderer', () => {
     expect(a.querySelector('.ticket')?.textContent).toContain('in-review');
     expect(a.querySelector('.ticket')?.textContent).toContain('next: deploy');
     expect(a.querySelector('.ticket-updated')?.className).toContain('amber');
-    expect(a.querySelector('.verified')?.textContent).toBe('verified 5m ago');
-    expect(a.querySelector('.uncommitted')?.textContent).toBe('3 uncommitted');
-    expect(a.querySelector('.unpushed')?.textContent).toBe('2 unpushed');
+    expect(a.querySelector('.repo-facts')).toBeNull();
+    const aInfo = await info('a');
+    expect(aInfo.querySelector('.verified')?.textContent).toBe('verified 5m ago');
+    expect(aInfo.querySelector('.uncommitted')?.textContent).toBe('3 uncommitted');
+    expect(aInfo.querySelector('.unpushed')?.textContent).toBe('2 unpushed');
     expect(a.querySelector('.knowledge')?.textContent).toBe('knowledge 4m ago');
     expect(a.querySelector('.docs-updated')?.textContent).toBe('docs 12m ago');
-    const b = card('b') as HTMLElement;
-    expect(b.querySelector('.verified')?.textContent).toBe('not verified');
-    expect(b.querySelector('.uncommitted')).toBeNull();
-    expect(b.querySelector('.docs')).toBeNull();
-    expect(card('c')?.querySelector('.repo-facts')).toBeNull();
+    expect(card('b')?.querySelector('.docs')).toBeNull();
+    const bInfo = await info('b');
+    expect(bInfo.querySelector('.verified')?.textContent).toBe('not verified');
+    expect(bInfo.querySelector('.uncommitted')).toBeNull();
+    expect((await info('c')).querySelector('.repo-facts')).toBeNull();
   });
 
   it('long context offers Continue; parent and continued-in show, and the parent opens', async () => {
@@ -313,20 +322,23 @@ describe('renderer', () => {
       ]),
     );
     const a = card('a') as HTMLElement;
-    expect(a.querySelector('.context')?.textContent).toContain('context 72%');
-    expect(a.querySelector('.parent')?.textContent).toContain(
+    expect(a.querySelector('.context')).toBeNull();
+    const aInfo = await info('a');
+    expect(aInfo.querySelector('.context')?.textContent).toContain('context 72%');
+    expect(aInfo.querySelector('.parent')?.textContent).toContain(
       'Parent session: Auth mock (+1 earlier) · closed',
     );
-    expect(a.querySelector('.parent')?.getAttribute('title')).toContain('Earlier: Older work');
+    expect(aInfo.querySelector('.parent')?.getAttribute('title')).toContain('Earlier: Older work');
     fireEvent.click(within(a).getByRole('button', { name: /Continue in new terminal/ }));
-    fireEvent.click(a.querySelector('.parent') as HTMLElement);
+    fireEvent.click(aInfo.querySelector('.parent') as HTMLElement);
     await settle();
     expect(api.continueSession).toHaveBeenCalledWith('a');
     expect(api.openParent).toHaveBeenCalledWith('a');
     expect(api.focusSession).not.toHaveBeenCalled();
     const b = card('b') as HTMLElement;
-    expect(b.querySelector('.context')?.textContent).toContain('compacted 2×');
-    expect(b.querySelector('.continued')?.textContent).toContain('Continued in: Next one');
+    const bInfo = await info('b');
+    expect(bInfo.querySelector('.context')?.textContent).toContain('compacted 2×');
+    expect(bInfo.querySelector('.continued')?.textContent).toContain('Continued in: Next one');
     expect(within(b).queryByRole('button', { name: /Continue in new terminal/ })).toBeNull();
   });
 
@@ -382,14 +394,16 @@ describe('renderer', () => {
       ]),
     );
     const a = card('a') as HTMLElement;
-    expect(a.querySelector('.branches')?.textContent).toContain(
+    expect((await info('a')).querySelector('.branches')?.textContent).toContain(
       '2 branches: Auth (branch 1), Auth (branch 2)',
     );
     fireEvent.click(within(a).getByRole('button', { name: /^Branch$/ }));
     await settle();
     expect(api.branchSession).toHaveBeenCalledWith('a');
     expect(api.focusSession).not.toHaveBeenCalled();
-    expect(card('b')?.querySelector('.parent')?.textContent).toContain('Branched from: Auth');
+    expect((await info('b')).querySelector('.parent')?.textContent).toContain(
+      'Branched from: Auth',
+    );
     expect(
       within(card('proc-copilot-9') as HTMLElement).queryByRole('button', { name: /^Branch$/ }),
     ).toBeNull();

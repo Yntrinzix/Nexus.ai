@@ -98,7 +98,7 @@
                 over 14 days. This is the ticket's record, shared by every session on it.
               </li>
               <li>
-                <b>Repo</b>: <b>verified Xm ago</b> when <code class="font-mono text-xs">verify</code> passed
+                <b>Repo</b> (under Info): <b>verified Xm ago</b> when <code class="font-mono text-xs">verify</code> passed
                 for the exact current commit and changes, else <b>not verified</b>; plus how many files
                 are <b>uncommitted</b> and commits <b>unpushed</b>. Shared by every session in that checkout.
                 Checked every 30 seconds.
@@ -183,6 +183,11 @@
             <b>Copy resume</b> copies the command that reopens the session, for example
             <code class="font-mono text-xs">copilot --resume=&lt;id&gt;</code> or
             <code class="font-mono text-xs">cortex --resume &lt;id&gt;</code>.
+          </li>
+          <li>
+            <b>Info</b> (the ⓘ icon) opens the details kept off the card face: folder and git
+            branch, parent session or branches, repo state (verified, uncommitted, unpushed) and
+            context use.
           </li>
           <li>
             <b>✕</b> on a live card asks <b>Close this terminal?</b>:
