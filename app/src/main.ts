@@ -584,6 +584,12 @@ const registerIpc = () => {
     rescan();
     return reply;
   });
+  ipcMain.handle(CH.newSession, async (event, agent: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.newSession(agent);
+    rescan();
+    return reply;
+  });
   ipcMain.handle(CH.docs, (event, id: unknown) => (trusted(event) ? handlers.listDocs(id) : []));
   ipcMain.handle(CH.openDoc, (event, id: unknown, path: unknown) =>
     trusted(event) ? handlers.openDoc(id, path) : 'invalid',

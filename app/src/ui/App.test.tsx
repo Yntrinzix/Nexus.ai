@@ -87,6 +87,7 @@ const setup = async () => {
     openParent: vi.fn(async (_id: string): Promise<ParentReply> => 'focused'),
     renameSession: vi.fn(async (_id: string, _title: string) => true),
     branchSession: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
+    newSession: vi.fn(async (_agent: string): Promise<BranchReply> => 'opened'),
     listDocs: vi.fn(
       async (_id: string): Promise<DocLinkGroup[]> => [
         {
@@ -420,6 +421,18 @@ describe('renderer', () => {
     fireEvent.click(link);
     await settle();
     expect(api.openDoc).toHaveBeenCalledWith('a', '/h/.ai/Knowledge/nexus.md');
+    expect(api.focusSession).not.toHaveBeenCalled();
+  });
+
+  it('+ Copilot and + Cortex under the filters open a new terminal for that agent', async () => {
+    const { api, send } = await setup();
+    await send(board([row('a')]));
+    const bar = document.querySelector('.new-session') as HTMLElement;
+    fireEvent.click(within(bar).getByRole('button', { name: 'Copilot' }));
+    fireEvent.click(within(bar).getByRole('button', { name: 'Cortex' }));
+    await settle();
+    expect(api.newSession).toHaveBeenNthCalledWith(1, 'copilot');
+    expect(api.newSession).toHaveBeenNthCalledWith(2, 'cortex');
     expect(api.focusSession).not.toHaveBeenCalled();
   });
 

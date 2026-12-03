@@ -523,6 +523,43 @@ describe('branchSession', () => {
   });
 });
 
+describe('newSession', () => {
+  const make = (
+    openCommand = vi.fn(async (_c: string): Promise<'opened' | 'denied' | 'error'> => 'opened'),
+  ) => ({
+    openCommand,
+    h: createIpcHandlers({
+      record: () => undefined,
+      focus: vi.fn(async () => 'ok' as const),
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      openCommand,
+    }),
+  });
+
+  it('starts Copilot in ~/.copilot with --yolo and Cortex in ~/.snowflake/cortex with --bypass', async () => {
+    const { h, openCommand } = make();
+    expect(await h.newSession('copilot')).toBe('opened');
+    expect(await h.newSession('cortex')).toBe('opened');
+    expect(openCommand.mock.calls.map((c) => c[0])).toEqual([
+      'cd ~/.copilot && copilot --yolo',
+      'cd ~/.snowflake/cortex && cortex --bypass',
+    ]);
+  });
+
+  it.each(['bash', 'cortex; rm -rf ~', '', 42, null])('newSession(%j) → invalid', async (agent) => {
+    const { h, openCommand } = make();
+    expect(await h.newSession(agent)).toBe('invalid');
+    expect(openCommand).not.toHaveBeenCalled();
+  });
+
+  it('passes a Terminal permission denial through', async () => {
+    const { h } = make(vi.fn(async () => 'denied' as const));
+    expect(await h.newSession('cortex')).toBe('denied');
+  });
+});
+
 describe('listDocs / openDoc', () => {
   it('lists docs for known sessions only and validates open requests', async () => {
     const records = [rec('a')];

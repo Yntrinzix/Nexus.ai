@@ -31,6 +31,19 @@ export const continueCommand = (agent: string, cwd: string, parentId: string, ti
   return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
 
+/** Where a fresh session starts, and the flag that skips its permission prompts. Hook guards still apply. */
+export const NEW_SESSION = {
+  copilot: { folder: '~/.copilot', launch: 'copilot --yolo' },
+  cortex: { folder: '~/.snowflake/cortex', launch: 'cortex --bypass' },
+} as const;
+
+/** `cd <folder> && <agent> <flag>` for a new session; null for any other agent. */
+export const newSessionCommand = (agent: string) => {
+  if (agent !== 'copilot' && agent !== 'cortex') return null;
+  const { folder, launch } = NEW_SESSION[agent];
+  return `cd ${folder} && ${launch}`;
+};
+
 /** Reopens a closed session where it ran. */
 export const resumeCommandIn = (agent: string, cwd: string, id: string) => {
   if (!SESSION_ID.test(id) || (agent !== 'cortex' && agent !== 'copilot') || !cwd) return null;

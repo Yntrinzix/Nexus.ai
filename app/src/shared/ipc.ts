@@ -13,7 +13,12 @@ import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
 import type { FocusResult, Permission } from '../terminal/adapter';
-import { branchCommand, continueCommand, resumeCommandIn } from '../terminal/commands';
+import {
+  branchCommand,
+  continueCommand,
+  newSessionCommand,
+  resumeCommandIn,
+} from '../terminal/commands';
 
 /** Bundled into both main and the sandboxed preload, so it must stay free of Node and Electron. */
 export const CH = {
@@ -28,6 +33,7 @@ export const CH = {
   openParent: 'session:open-parent',
   rename: 'session:rename',
   branch: 'session:branch',
+  newSession: 'session:new',
   docs: 'session:docs',
   openDoc: 'session:open-doc',
   brief: 'brief:update',
@@ -296,6 +302,11 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
       name,
     );
     return command ? deps.openCommand(command) : 'invalid';
+  },
+  /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder. */
+  newSession: async (agent: unknown): Promise<BranchReply> => {
+    const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
+    return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
   },
   listDocs: async (id: unknown): Promise<DocLinkGroup[]> => {
     const record = isSessionId(id) ? deps.record(id) : undefined;

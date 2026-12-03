@@ -37,6 +37,9 @@ const api = {
   continueSession: (id: string): Promise<ContinueReply> => ipcRenderer.invoke(CH.continue, id),
   /** A new session branched from this one; it recalls this one's history only when asked. */
   branchSession: (id: string): Promise<BranchReply> => ipcRenderer.invoke(CH.branch, id),
+  /** A new Copilot or Cortex terminal; main builds the command. */
+  newSession: (agent: 'copilot' | 'cortex'): Promise<BranchReply> =>
+    ipcRenderer.invoke(CH.newSession, agent),
   /** Documents and knowledge behind a session, grouped. */
   listDocs: (id: string): Promise<DocLinkGroup[]> => ipcRenderer.invoke(CH.docs, id),
   /** Opens a listed document in VS Code (Markdown preview for ~/.ai docs). */
