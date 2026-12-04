@@ -53,6 +53,8 @@ const api = {
     ipcRenderer.invoke(CH.rename, id, title),
   /** Jump to the parent's tab, or reopen it if it's closed. */
   openParent: (id: string): Promise<ParentReply> => ipcRenderer.invoke(CH.openParent, id),
+  /** Tree tab: focus a live session, or resume a closed one in a new terminal. */
+  openSession: (id: string): Promise<ParentReply> => ipcRenderer.invoke(CH.openSession, id),
   /** Subscribes to Morning Brief pushes. Returns an unsubscribe function. */
   onBrief: (callback: (push: BriefPush) => void) => {
     const listener = (_event: unknown, push: BriefPush) => callback(push);

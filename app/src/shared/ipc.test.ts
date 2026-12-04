@@ -601,6 +601,24 @@ describe('continueSession / openParent', () => {
     expect(await h.openParent('../x')).toBe('invalid');
     expect(deps.openCommand).not.toHaveBeenCalled();
   });
+
+  it('AC10: openSession focuses a live node and resumes a closed one from the ledger', async () => {
+    const { deps, h } = make([rec(ID, { tty: '/dev/ttys004' })], {
+      ledgerInfo: (id) => (id === PARENT ? { agent: 'cortex', cwd: '/r' } : undefined),
+    });
+    expect(await h.openSession(ID)).toBe('focused');
+    expect(deps.focus).toHaveBeenCalledWith('/dev/ttys004');
+    expect(await h.openSession(PARENT)).toBe('reopened');
+    expect(deps.openCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('AC10: openSession refuses bad, process-only and unknown ids', async () => {
+    const { deps, h } = make([]);
+    expect(await h.openSession('../x')).toBe('invalid');
+    expect(await h.openSession('proc-123')).toBe('invalid');
+    expect(await h.openSession(PARENT)).toBe('unknown');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
 });
 
 describe('renameSession / cleanTitle', () => {

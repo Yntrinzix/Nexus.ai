@@ -56,6 +56,7 @@ import { OverlordCard } from './overlord-card';
 import { SavedList } from './saved-list';
 import { SessionCard } from './session-card';
 import { Toast, useToast } from './toast';
+import { TreeView } from './tree-view';
 
 type Action =
   | { type: 'state'; next: (state: BoardState) => BoardState }
@@ -168,12 +169,23 @@ const OPEN_SAVED_TOAST: Record<OpenSavedReply, string> = {
   invalid: 'That saved session can no longer be reopened',
 };
 
-type Tab = 'sessions' | 'saved';
+type Tab = 'sessions' | 'saved' | 'tree';
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'sessions', label: 'Sessions' },
   { key: 'saved', label: 'Saved sessions' },
+  { key: 'tree', label: 'Tree' },
 ];
+
+const EMPTY_TREE = { nodes: [], edges: [] };
+
+const TREE_TOAST: Partial<Record<ParentReply, string>> = {
+  reopened: 'Session reopened in a new terminal',
+  denied: 'Nexus isn’t allowed to control Terminal',
+  error: 'Couldn’t open that session',
+  unknown: 'Nexus doesn’t know where that session ran',
+  invalid: 'That session can’t be reopened',
+};
 
 export function App({ api }: { api: NexusApi }) {
   const [state, dispatch] = useReducer(reducer, initialBoard);
@@ -298,6 +310,11 @@ export function App({ api }: { api: NexusApi }) {
 
   const openParent = async (id: string) => {
     const message = PARENT_TOAST[await api.openParent(id)];
+    if (message) show(message);
+  };
+
+  const openFromTree = async (id: string) => {
+    const message = TREE_TOAST[await api.openSession(id)];
     if (message) show(message);
   };
 
@@ -430,7 +447,21 @@ export function App({ api }: { api: NexusApi }) {
             ))}
           </div>
 
-          {tab === 'saved' ? (
+          {tab === 'tree' ? (
+            <TreeView
+              graph={state.latest?.tree ?? EMPTY_TREE}
+              tones={
+                new Map(
+                  (state.latest?.rows ?? []).map((row) => [
+                    row.id,
+                    rowModel(row, state.notFoundIds).tone,
+                  ]),
+                )
+              }
+              onFocus={(id) => void focus(id)}
+              onOpen={(id) => void openFromTree(id)}
+            />
+          ) : tab === 'saved' ? (
             <SavedList
               items={saved}
               onOpen={(id) => void openSaved(id)}

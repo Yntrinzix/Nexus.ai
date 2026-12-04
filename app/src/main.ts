@@ -41,6 +41,7 @@ import { branchesOf, type Ledger, parseLedger, prune, remember, sameLedger } fro
 import type { SessionRecord } from './core/record';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
+import { buildTree } from './core/tree';
 import { createDiscovery } from './discovery';
 import { createDocs } from './docs';
 import { createFacts } from './facts';
@@ -249,6 +250,7 @@ const render = () => {
     overlord,
     permission: adapter.permission,
     settings: settingsView(),
+    tree: buildTree(ledger, rows),
   };
   win?.webContents.send(CH.sessions, push);
 };
@@ -500,6 +502,10 @@ const handlers = createIpcHandlers({
     const parent = parentId ? ledger[parentId] : undefined;
     return parentId && parent ? { id: parentId, agent: parent.agent, cwd: parent.cwd } : undefined;
   },
+  ledgerInfo: (id) => {
+    const entry = ledger[id];
+    return entry?.agent && entry.cwd ? { agent: entry.agent, cwd: entry.cwd } : undefined;
+  },
   closeTty: async (tty) => {
     const result = await closeTerminalTab(tty);
     log('close.result', { tty, result });
@@ -602,6 +608,12 @@ const registerIpc = () => {
   ipcMain.handle(CH.openParent, (event, id: unknown) =>
     trusted(event) ? handlers.openParent(id) : 'invalid',
   );
+  ipcMain.handle(CH.openSession, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.openSession(id);
+    rescan();
+    return reply;
+  });
   ipcMain.handle(CH.getSettings, (event) => (trusted(event) ? handlers.getSettings() : null));
   ipcMain.handle(CH.setSetting, (event, key: unknown, value: unknown) =>
     trusted(event) ? handlers.setSetting(key, value) : false,

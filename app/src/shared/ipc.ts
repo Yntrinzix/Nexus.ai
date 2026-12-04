@@ -13,6 +13,7 @@ import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
 import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
+import type { TreeGraph } from '../core/tree';
 import type { FocusResult, Permission } from '../terminal/adapter';
 import {
   branchCommand,
@@ -36,6 +37,7 @@ export const CH = {
   close: 'session:close',
   continue: 'session:continue',
   openParent: 'session:open-parent',
+  openSession: 'session:open-any',
   rename: 'session:rename',
   branch: 'session:branch',
   newSession: 'session:new',
@@ -73,6 +75,8 @@ export interface BoardPush {
   permission: Permission;
   /** Pushed too, so tray/app-menu toggles reach the window. */
   settings: SettingsView;
+  /** The Tree tab: live sessions with their closed family. */
+  tree?: TreeGraph;
 }
 
 /** `invalid`: the argument failed validation and nothing happened (AC32). */
@@ -211,6 +215,8 @@ export interface IpcDeps {
   rename?: (id: string, title: string) => void;
   /** The ledger's parent of a session, with where it ran. */
   parentOf?: (id: string) => (ParentInfo & { id: string }) | undefined;
+  /** Where any session in the ledger ran, for the Tree tab's resume. */
+  ledgerInfo?: (id: string) => ParentInfo | undefined;
   /** The latest brief as main read it. */
   readBrief?: () => Promise<BriefPush>;
   /** `launchctl kickstart` on the brief job; nothing else (AC17). */
@@ -234,207 +240,221 @@ export interface IpcDeps {
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
-export const createIpcHandlers = (deps: IpcDeps) => ({
-  focusSession: async (id: unknown): Promise<FocusReply> => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record) return 'invalid';
-    if (deps.isGone?.(record.sessionId)) return 'not-found';
-    return record.tty ? deps.focus(record.tty) : 'not-found';
-  },
-  /** Main builds the command from its own record, so the renderer never chooses clipboard text. */
-  copyResume: (id: unknown): string => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    const command =
-      record && !record.sessionId.startsWith('proc-')
-        ? resumeCommand(record.agent, record.sessionId)
-        : '';
-    if (command) deps.copy?.(command);
-    return command;
-  },
-  /** Keeps a session's resume command, built by main from its own record, for later. */
-  saveSession: (id: unknown): SaveReply => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record || record.sessionId.startsWith('proc-') || !deps.listSaved || !deps.storeSaved)
-      return 'invalid';
-    // null for an unknown agent or a session with no folder: nothing that could reopen it.
-    const command = resumeCommandIn(record.agent, record.cwd, record.sessionId);
-    if (!command) return 'invalid';
-    const list = deps.listSaved();
-    const known = list.some((saved) => saved.id === record.sessionId);
-    const entry: SavedSession = {
-      id: record.sessionId,
-      title: cleanTitle(record.title || record.repo) || record.sessionId.slice(0, 8),
-      agent: record.agent,
-      cwd: record.cwd,
-      repo: record.repo,
-      command,
-      savedAt: (deps.now?.() ?? new Date()).toISOString(),
-    };
-    try {
-      deps.storeSaved(upsertSaved(list, entry));
-    } catch {
-      return 'error';
-    }
-    return known ? 'updated' : 'saved';
-  },
-  listSaved: (): SavedSession[] => deps.listSaved?.() ?? [],
-  /** Its tab if it is still running, else a new terminal resuming it where it ran. */
-  openSaved: async (id: unknown): Promise<OpenSavedReply> => {
-    const saved = isSessionId(id) ? deps.listSaved?.().find((entry) => entry.id === id) : undefined;
-    if (!saved) return 'invalid';
-    const live = deps.record(saved.id);
+export const createIpcHandlers = (deps: IpcDeps) => {
+  const openOrResume = async (id: string, info: ParentInfo): Promise<ParentReply> => {
+    const live = deps.record(id);
     if (live?.tty && !deps.isGone?.(live.sessionId)) {
       const result = await deps.focus(live.tty);
       if (result === 'ok') return 'focused';
       if (result === 'denied') return 'denied';
     }
-    // Rebuilt, never read back: the file could have been edited to hold any shell text.
-    const command = resumeCommandIn(saved.agent, saved.cwd, saved.id);
-    if (!command || !deps.openCommand) return 'invalid';
-    return deps.openCommand(command);
-  },
-  removeSaved: (id: unknown): boolean => {
-    const list = deps.listSaved?.() ?? [];
-    if (!isSessionId(id) || !list.some((saved) => saved.id === id) || !deps.storeSaved)
-      return false;
-    try {
-      deps.storeSaved(removeSaved(list, id));
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  /**
-   * Asks, then closes the session's Terminal tab or just hides the card. A session that is gone
-   * or has no tab is hidden without asking: there is nothing to close, and its tty may now
-   * belong to an unrelated tab.
-   */
-  closeSession: async (id: unknown): Promise<CloseReply> => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record) return 'invalid';
-    const hide = (): CloseReply => {
-      deps.dismiss(record.sessionId, dismissKey(record));
-      return 'hidden';
-    };
-    if (!record.tty || deps.isGone?.(record.sessionId) || !deps.confirmClose || !deps.closeTty)
-      return hide();
-    const choice = await deps.confirmClose(record);
-    if (choice === 'cancel') return 'cancelled';
-    if (choice === 'hide') return hide();
-    return deps.closeTty(record.tty);
-  },
-  /** Writes a handover, opens the same agent in a new window pointed at it, then offers to close the old tab. */
-  continueSession: async (id: unknown): Promise<ContinueReply> => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
-    const command = continueCommand(record.agent, record.cwd, record.sessionId, record.title);
-    if (!command) return 'invalid';
-    await deps.writeHandover?.(record);
-    const opened = await deps.openCommand(command);
-    if (opened !== 'opened') return opened;
-    const live = record.tty !== '' && !deps.isGone?.(record.sessionId);
-    if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
-    if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
-    return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';
-  },
-  /** The parent's tab if it's still open, else a new terminal resuming it where it ran. */
-  openParent: async (id: unknown): Promise<ParentReply> => {
-    const child = isSessionId(id) ? deps.record(id) : undefined;
-    if (!child) return 'invalid';
-    const parent = deps.parentOf?.(child.sessionId);
-    if (!parent) return 'unknown';
-    const live = deps.record(parent.id);
-    if (live?.tty && !deps.isGone?.(live.sessionId)) {
-      const result = await deps.focus(live.tty);
-      if (result === 'ok') return 'focused';
-      if (result === 'denied') return 'denied';
-    }
-    const command = resumeCommandIn(parent.agent, parent.cwd, parent.id);
+    const command = resumeCommandIn(info.agent, info.cwd, id);
     if (!command || !deps.openCommand) return 'unknown';
     const opened = await deps.openCommand(command);
     return opened === 'opened' ? 'reopened' : opened;
-  },
-  /** A new session that starts small and recalls the parent's history only when asked. */
-  branchSession: async (id: unknown): Promise<BranchReply> => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
-    const at = (deps.now?.() ?? new Date()).toISOString();
-    const name =
-      deps.branchName?.(record) ?? `${record.title || record.sessionId.slice(0, 8)} (branch)`;
-    const command = branchCommand(
-      record.agent,
-      record.cwd,
-      record.sessionId,
-      record.title,
-      at,
-      name,
-    );
-    return command ? deps.openCommand(command) : 'invalid';
-  },
-  /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder. */
-  newSession: async (agent: unknown): Promise<BranchReply> => {
-    const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
-    return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
-  },
-  listDocs: async (id: unknown): Promise<DocLinkGroup[]> => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    return record && deps.listDocs ? deps.listDocs(record) : [];
-  },
-  openDoc: async (id: unknown, path: unknown): Promise<OpenDocReply> => {
-    if (!isSessionId(id) || typeof path !== 'string' || !deps.openDoc) return 'invalid';
-    return deps.openDoc(id, path);
-  },
-  renameSession: (id: unknown, title: unknown): boolean => {
-    const record = isSessionId(id) ? deps.record(id) : undefined;
-    const clean = cleanTitle(title);
-    if (!record || clean === null || !deps.rename) return false;
-    deps.rename(record.sessionId, clean);
-    return true;
-  },
-  getBrief: async (): Promise<BriefPush> =>
-    deps.readBrief ? deps.readBrief() : { brief: null, state: 'missing', provider: null },
-  runBrief: async (): Promise<RunBriefReply> => (deps.runBrief ? deps.runBrief() : 'error'),
-  setBriefProvider: async (value: unknown): Promise<SetProviderReply> =>
-    isProvider(value) && deps.setProvider ? deps.setProvider(value) : 'invalid',
-  deferBriefItem: async (id: unknown, mode: unknown, sig: unknown): Promise<DeferReply> => {
-    if (!isDeferId(id) || !isDeferMode(mode) || !deps.setDeferral) return 'invalid';
-    if (mode === 'change' && !isSig(sig)) return 'invalid';
-    return deps.setDeferral(id, mode, isSig(sig) ? sig : null);
-  },
-  undeferBriefItem: async (id: unknown): Promise<DeferReply> =>
-    isDeferId(id) && deps.clearDeferral ? deps.clearDeferral(id) : 'invalid',
-  openBriefUrl: async (url: unknown): Promise<OpenUrlReply> => {
-    if (!isOpenableUrl(url) || !deps.openExternal) return 'invalid';
-    try {
-      await deps.openExternal(url);
-      return 'opened';
-    } catch {
-      return 'error';
-    }
-  },
-  /**
-   * Focuses the live Overlord, else starts one (AC71). A record whose terminal is gone gets a fresh launch rather
-   * than blocking Activate; a launch still waiting for its hook blocks a second one.
-   */
-  activateOverlord: async (): Promise<OverlordReply> => {
-    const live = deps.liveOverlord?.();
-    if (live?.tty) {
-      const result = await deps.focus(live.tty);
-      if (result === 'ok') return 'focused';
-      if (result === 'denied') return 'denied';
-    }
-    if (!deps.openCommand || !deps.overlordCommand || !deps.claimOverlordLaunch) return 'error';
-    const code = await deps.claimOverlordLaunch();
-    if (code === null) return 'pending';
-    const command = deps.overlordCommand(code);
-    return command === null ? 'error' : deps.openCommand(command);
-  },
-  getSettings: (): SettingsView => deps.settings(),
-  setSetting: (key: unknown, value: unknown): boolean => {
-    if (!isSettingKey(key) || typeof value !== 'boolean') return false;
-    deps.setSetting(key, value);
-    return true;
-  },
-});
+  };
+  return {
+    focusSession: async (id: unknown): Promise<FocusReply> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (!record) return 'invalid';
+      if (deps.isGone?.(record.sessionId)) return 'not-found';
+      return record.tty ? deps.focus(record.tty) : 'not-found';
+    },
+    /** Main builds the command from its own record, so the renderer never chooses clipboard text. */
+    copyResume: (id: unknown): string => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      const command =
+        record && !record.sessionId.startsWith('proc-')
+          ? resumeCommand(record.agent, record.sessionId)
+          : '';
+      if (command) deps.copy?.(command);
+      return command;
+    },
+    /** Keeps a session's resume command, built by main from its own record, for later. */
+    saveSession: (id: unknown): SaveReply => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (!record || record.sessionId.startsWith('proc-') || !deps.listSaved || !deps.storeSaved)
+        return 'invalid';
+      // null for an unknown agent or a session with no folder: nothing that could reopen it.
+      const command = resumeCommandIn(record.agent, record.cwd, record.sessionId);
+      if (!command) return 'invalid';
+      const list = deps.listSaved();
+      const known = list.some((saved) => saved.id === record.sessionId);
+      const entry: SavedSession = {
+        id: record.sessionId,
+        title: cleanTitle(record.title || record.repo) || record.sessionId.slice(0, 8),
+        agent: record.agent,
+        cwd: record.cwd,
+        repo: record.repo,
+        command,
+        savedAt: (deps.now?.() ?? new Date()).toISOString(),
+      };
+      try {
+        deps.storeSaved(upsertSaved(list, entry));
+      } catch {
+        return 'error';
+      }
+      return known ? 'updated' : 'saved';
+    },
+    listSaved: (): SavedSession[] => deps.listSaved?.() ?? [],
+    /** Its tab if it is still running, else a new terminal resuming it where it ran. */
+    openSaved: async (id: unknown): Promise<OpenSavedReply> => {
+      const saved = isSessionId(id)
+        ? deps.listSaved?.().find((entry) => entry.id === id)
+        : undefined;
+      if (!saved) return 'invalid';
+      const live = deps.record(saved.id);
+      if (live?.tty && !deps.isGone?.(live.sessionId)) {
+        const result = await deps.focus(live.tty);
+        if (result === 'ok') return 'focused';
+        if (result === 'denied') return 'denied';
+      }
+      // Rebuilt, never read back: the file could have been edited to hold any shell text.
+      const command = resumeCommandIn(saved.agent, saved.cwd, saved.id);
+      if (!command || !deps.openCommand) return 'invalid';
+      return deps.openCommand(command);
+    },
+    removeSaved: (id: unknown): boolean => {
+      const list = deps.listSaved?.() ?? [];
+      if (!isSessionId(id) || !list.some((saved) => saved.id === id) || !deps.storeSaved)
+        return false;
+      try {
+        deps.storeSaved(removeSaved(list, id));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    /**
+     * Asks, then closes the session's Terminal tab or just hides the card. A session that is gone
+     * or has no tab is hidden without asking: there is nothing to close, and its tty may now
+     * belong to an unrelated tab.
+     */
+    closeSession: async (id: unknown): Promise<CloseReply> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (!record) return 'invalid';
+      const hide = (): CloseReply => {
+        deps.dismiss(record.sessionId, dismissKey(record));
+        return 'hidden';
+      };
+      if (!record.tty || deps.isGone?.(record.sessionId) || !deps.confirmClose || !deps.closeTty)
+        return hide();
+      const choice = await deps.confirmClose(record);
+      if (choice === 'cancel') return 'cancelled';
+      if (choice === 'hide') return hide();
+      return deps.closeTty(record.tty);
+    },
+    /** Writes a handover, opens the same agent in a new window pointed at it, then offers to close the old tab. */
+    continueSession: async (id: unknown): Promise<ContinueReply> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+      const command = continueCommand(record.agent, record.cwd, record.sessionId, record.title);
+      if (!command) return 'invalid';
+      await deps.writeHandover?.(record);
+      const opened = await deps.openCommand(command);
+      if (opened !== 'opened') return opened;
+      const live = record.tty !== '' && !deps.isGone?.(record.sessionId);
+      if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
+      if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
+      return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';
+    },
+    /** The parent's tab if it's still open, else a new terminal resuming it where it ran. */
+    openParent: async (id: unknown): Promise<ParentReply> => {
+      const child = isSessionId(id) ? deps.record(id) : undefined;
+      if (!child) return 'invalid';
+      const parent = deps.parentOf?.(child.sessionId);
+      return parent ? openOrResume(parent.id, parent) : 'unknown';
+    },
+    /** Any session on the Tree tab: its own tab if live, else resumed where it ran. */
+    openSession: async (id: unknown): Promise<ParentReply> => {
+      if (!isSessionId(id) || id.startsWith('proc-')) return 'invalid';
+      const live = deps.record(id);
+      const info =
+        deps.ledgerInfo?.(id) ?? (live ? { agent: live.agent, cwd: live.cwd } : undefined);
+      return info ? openOrResume(id, info) : 'unknown';
+    },
+    /** A new session that starts small and recalls the parent's history only when asked. */
+    branchSession: async (id: unknown): Promise<BranchReply> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+      const at = (deps.now?.() ?? new Date()).toISOString();
+      const name =
+        deps.branchName?.(record) ?? `${record.title || record.sessionId.slice(0, 8)} (branch)`;
+      const command = branchCommand(
+        record.agent,
+        record.cwd,
+        record.sessionId,
+        record.title,
+        at,
+        name,
+      );
+      return command ? deps.openCommand(command) : 'invalid';
+    },
+    /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder. */
+    newSession: async (agent: unknown): Promise<BranchReply> => {
+      const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
+      return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
+    },
+    listDocs: async (id: unknown): Promise<DocLinkGroup[]> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      return record && deps.listDocs ? deps.listDocs(record) : [];
+    },
+    openDoc: async (id: unknown, path: unknown): Promise<OpenDocReply> => {
+      if (!isSessionId(id) || typeof path !== 'string' || !deps.openDoc) return 'invalid';
+      return deps.openDoc(id, path);
+    },
+    renameSession: (id: unknown, title: unknown): boolean => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      const clean = cleanTitle(title);
+      if (!record || clean === null || !deps.rename) return false;
+      deps.rename(record.sessionId, clean);
+      return true;
+    },
+    getBrief: async (): Promise<BriefPush> =>
+      deps.readBrief ? deps.readBrief() : { brief: null, state: 'missing', provider: null },
+    runBrief: async (): Promise<RunBriefReply> => (deps.runBrief ? deps.runBrief() : 'error'),
+    setBriefProvider: async (value: unknown): Promise<SetProviderReply> =>
+      isProvider(value) && deps.setProvider ? deps.setProvider(value) : 'invalid',
+    deferBriefItem: async (id: unknown, mode: unknown, sig: unknown): Promise<DeferReply> => {
+      if (!isDeferId(id) || !isDeferMode(mode) || !deps.setDeferral) return 'invalid';
+      if (mode === 'change' && !isSig(sig)) return 'invalid';
+      return deps.setDeferral(id, mode, isSig(sig) ? sig : null);
+    },
+    undeferBriefItem: async (id: unknown): Promise<DeferReply> =>
+      isDeferId(id) && deps.clearDeferral ? deps.clearDeferral(id) : 'invalid',
+    openBriefUrl: async (url: unknown): Promise<OpenUrlReply> => {
+      if (!isOpenableUrl(url) || !deps.openExternal) return 'invalid';
+      try {
+        await deps.openExternal(url);
+        return 'opened';
+      } catch {
+        return 'error';
+      }
+    },
+    /**
+     * Focuses the live Overlord, else starts one (AC71). A record whose terminal is gone gets a fresh launch rather
+     * than blocking Activate; a launch still waiting for its hook blocks a second one.
+     */
+    activateOverlord: async (): Promise<OverlordReply> => {
+      const live = deps.liveOverlord?.();
+      if (live?.tty) {
+        const result = await deps.focus(live.tty);
+        if (result === 'ok') return 'focused';
+        if (result === 'denied') return 'denied';
+      }
+      if (!deps.openCommand || !deps.overlordCommand || !deps.claimOverlordLaunch) return 'error';
+      const code = await deps.claimOverlordLaunch();
+      if (code === null) return 'pending';
+      const command = deps.overlordCommand(code);
+      return command === null ? 'error' : deps.openCommand(command);
+    },
+    getSettings: (): SettingsView => deps.settings(),
+    setSetting: (key: unknown, value: unknown): boolean => {
+      if (!isSettingKey(key) || typeof value !== 'boolean') return false;
+      deps.setSetting(key, value);
+      return true;
+    },
+  };
+};
 
 export type IpcHandlers = ReturnType<typeof createIpcHandlers>;

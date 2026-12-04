@@ -89,6 +89,7 @@ const setup = async () => {
     copyResume: vi.fn(async (id: string) => `copilot --resume=${id}`),
     continueSession: vi.fn(async (_id: string): Promise<ContinueReply> => 'opened'),
     openParent: vi.fn(async (_id: string): Promise<ParentReply> => 'focused'),
+    openSession: vi.fn(async (_id: string): Promise<ParentReply> => 'focused'),
     renameSession: vi.fn(async (_id: string, _title: string) => true),
     branchSession: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
     newSession: vi.fn(async (_agent: string): Promise<BranchReply> => 'opened'),
@@ -696,6 +697,36 @@ describe('renderer', () => {
     const rows = () =>
       [...document.querySelectorAll<HTMLElement>('.saved-row')].map((row) => row.dataset.saved);
 
+    it('AC11: Tree tab draws live and closed nodes; click focuses live, Resume reopens closed', async () => {
+      const { api, send } = await setup();
+      await send(
+        board([row('c')], {
+          tree: {
+            nodes: [
+              { id: 'p', label: 'Parent', agent: 'cortex', live: false },
+              { id: 'c', label: 'Child', agent: 'cortex', live: true },
+            ],
+            edges: [{ id: 'p>c', source: 'p', target: 'c', kind: 'branch' }],
+          },
+        }),
+      );
+      fireEvent.click(tab('Tree'));
+      expect(grid()).toBeNull();
+      const closed = document.querySelector('[data-node="p"]') as HTMLElement;
+      const live = document.querySelector('[data-node="c"]') as HTMLElement;
+      expect(closed.dataset.live).toBe('false');
+      expect(live.dataset.live).toBe('true');
+      // React Flow hides unmeasured nodes in jsdom, so query the DOM rather than roles.
+      expect(live.querySelector('button')).toBeNull();
+      fireEvent.click(closed.querySelector('button') as HTMLElement);
+      await settle();
+      expect(api.openSession).toHaveBeenCalledWith('p');
+      expect(api.focusSession).not.toHaveBeenCalled();
+      fireEvent.click(live);
+      await settle();
+      expect(api.focusSession).toHaveBeenCalledWith('c');
+    });
+
     it('Save on a card keeps it, and the Saved sessions tab lists it with its title', async () => {
       const { api, send } = await setup();
       await send(board([row('a', { resume: 'copilot --resume=a' })]));
@@ -816,10 +847,11 @@ describe('renderer', () => {
     );
     expect(ids()).toEqual(['a', 'b', 'c']);
     expect(document.querySelector('[data-tile]')).toBeNull();
-    // The only tabs are the two views; states are filter chips, not tabs.
+    // The only tabs are the views; states are filter chips, not tabs.
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Sessions',
       'Saved sessions',
+      'Tree',
     ]);
   });
 
