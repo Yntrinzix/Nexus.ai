@@ -328,6 +328,48 @@ describe('renderer', () => {
     expect((await info('c')).querySelector('.repo-facts')).toBeNull();
   });
 
+  it('family alerts: header badge (amber on a warning) and full chips in Info', async () => {
+    const { send } = await setup();
+    const base = {
+      uncommitted: null,
+      unpushed: null,
+      verifiedAt: null,
+      inRepo: false,
+      ticket: null,
+      context: null,
+    };
+    await send(
+      board([
+        row('a', {
+          facts: {
+            ...base,
+            alerts: [
+              { source: 'collisions', level: 'warn', text: 'editing main.ts with Branch B' },
+              { source: 'links', level: 'info', text: 'Linked: Other work' },
+            ],
+          },
+        }),
+        row('b', {
+          facts: {
+            ...base,
+            alerts: [{ source: 'notes', level: 'info', text: '1 unread note from A' }],
+          },
+        }),
+        row('c', { facts: base }),
+      ]),
+    );
+    const badge = (id: string) => card(id)?.querySelector<HTMLElement>('.family-badge') ?? null;
+    expect(badge('a')?.className).toContain('warn');
+    expect(badge('a')?.textContent).toBe('2');
+    expect(badge('a')?.getAttribute('aria-label')).toContain('editing main.ts with Branch B');
+    expect(badge('b')?.className).not.toContain('warn');
+    expect(badge('c')).toBeNull();
+    const chips = [...(await info('a')).querySelectorAll('.family-alert')].map(
+      (el) => el.textContent,
+    );
+    expect(chips).toEqual(['editing main.ts with Branch B', 'Linked: Other work']);
+  });
+
   it('long context offers Continue; parent and continued-in show, and the parent opens', async () => {
     const { api, send } = await setup();
     const tokens = { kind: 'tokens' as const, used: 720, window: 1000, percent: 72 };

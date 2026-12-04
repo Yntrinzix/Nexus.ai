@@ -165,6 +165,13 @@
             once). If you're doing git work it asks whether you mean a git branch.
           </li>
           <li>
+            <b>Sharing between sessions:</b> a branch can <b>report back</b> to its parent, any session can
+            <b>tell</b> its parent, siblings or a linked session something, and you can <b>link</b> any two
+            terminals. Notes arrive once, on the other session's next prompt, capped and marked as shared
+            data. Linked sessions can also search each other's history when a topic overlaps. Cards show an
+            icon when another session has something for them (amber for a warning); Info lists it.
+          </li>
+          <li>
             The new card shows <b>Parent session</b>. Click it to jump to the parent's terminal, or,
             if that has closed, to reopen it with <code class="font-mono text-xs">--resume</code> in a
             new window. Hover it to see earlier sessions in the chain. The old card shows

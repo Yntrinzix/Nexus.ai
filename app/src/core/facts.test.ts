@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   contextIsLong,
   countPorcelain,
+  parseAlerts,
   parseCopilotCompactions,
   parseCortexContext,
   parseCount,
@@ -145,5 +146,30 @@ describe('context', () => {
     expect(contextIsLong({ kind: 'compactions', count: 0 })).toBe(false);
     expect(contextIsLong({ kind: 'compactions', count: 1 })).toBe(true);
     expect(contextIsLong(null)).toBe(false);
+  });
+});
+
+describe('parseAlerts', () => {
+  // Risk: a hand-edited or half-written alerts file breaks the card or smuggles markup in.
+  it('flattens sources, puts warnings first and drops anything malformed', () => {
+    const text = JSON.stringify({
+      notes: [{ level: 'info', text: '1 unread note from Branch A' }],
+      collisions: [{ level: 'warn', text: 'editing main.ts with B' }, { text: '' }, 7, null],
+      links: 'nope',
+      weird: [{ level: 'loud', text: 'x\u0007y' }],
+    });
+    expect(parseAlerts(text)).toEqual([
+      { source: 'collisions', level: 'warn', text: 'editing main.ts with B' },
+      { source: 'notes', level: 'info', text: '1 unread note from Branch A' },
+      { source: 'weird', level: 'info', text: 'x y' },
+    ]);
+  });
+
+  it('returns nothing for broken or non-object JSON, and caps count and length', () => {
+    for (const bad of ['', '{', '[]', '"x"', 'null']) expect(parseAlerts(bad)).toEqual([]);
+    const many = { s: Array.from({ length: 30 }, (_, i) => ({ text: `${i}${'z'.repeat(300)}` })) };
+    const parsed = parseAlerts(JSON.stringify(many));
+    expect(parsed).toHaveLength(12);
+    expect(parsed[0]?.text.length).toBe(140);
   });
 });

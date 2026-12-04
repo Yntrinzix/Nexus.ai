@@ -39,6 +39,23 @@ const probes = (): FactsProbes & { run: ReturnType<typeof vi.fn> } => ({
 });
 
 describe('createFacts', () => {
+  it('reads family alerts from NEXUS_HOME/alerts/<id>.json, only for safe session ids', async () => {
+    const p = probes();
+    const id = '0a1b2c3d-0000-4000-8000-00000000abcd';
+    const readText = vi.fn(async (path: string) =>
+      path === `/n/alerts/${id}.json` ? '{"links":[{"text":"Linked: X"}]}' : null,
+    );
+    const facts = await createFacts({
+      home: HOME,
+      nexusHome: '/n',
+      verify: VERIFY,
+      probes: { ...p, readText },
+    }).scan([record(id, '/plain'), record('../../etc', '/plain')], NOW);
+    expect(facts.get(id)?.alerts).toEqual([{ source: 'links', level: 'info', text: 'Linked: X' }]);
+    expect(facts.get('../../etc')?.alerts).toBeUndefined();
+    expect(readText.mock.calls.some(([path]) => String(path).includes('..'))).toBe(false);
+  });
+
   it('reports git, verify and ticket facts per session', async () => {
     const p = probes();
     const facts = await createFacts({ home: HOME, verify: VERIFY, probes: p }).scan(

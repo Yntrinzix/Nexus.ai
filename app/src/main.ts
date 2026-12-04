@@ -762,7 +762,7 @@ const start = () => {
 
   // Sessions started before the hooks were installed only show up as processes.
   const discovery = createDiscovery();
-  const repoFacts = createFacts();
+  const repoFacts = createFacts({ nexusHome: config.home });
   const discover = () =>
     void discovery
       .scan()

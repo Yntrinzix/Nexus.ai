@@ -29,7 +29,54 @@ export interface SessionFacts {
   inRepo: boolean;
   ticket: TicketFacts | null;
   context: ContextFacts | null;
+  /** Chips from $NEXUS_HOME/alerts/<id>.json: notes, links, collisions written by the family hook. */
+  alerts?: SessionAlert[];
 }
+
+export interface SessionAlert {
+  /** Which part of the family hook wrote it (notes, links, collisions...). */
+  source: string;
+  level: 'info' | 'warn';
+  text: string;
+}
+
+export const ALERTS_MAX = 12;
+/** Control characters (C0 and DEL) become spaces, so a chip can't carry terminal escapes. */
+const printable = (ch: string) => {
+  const code = ch.charCodeAt(0);
+  return code < 32 || code === 127 ? ' ' : ch;
+};
+const ALERT_TEXT_MAX = 140;
+
+/** `{source: [{level, text}]}` → flat chips, warnings first; anything malformed is dropped. */
+export const parseAlerts = (input: string): SessionAlert[] => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(input);
+  } catch {
+    return [];
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
+  const alerts = Object.entries(raw as Record<string, unknown>).flatMap(([source, items]) =>
+    (Array.isArray(items) ? items : []).flatMap((item): SessionAlert[] => {
+      if (typeof item !== 'object' || item === null) return [];
+      const { level, text } = item as Record<string, unknown>;
+      const clean = typeof text === 'string' ? [...text].map(printable).join('').trim() : '';
+      return clean
+        ? [
+            {
+              source,
+              level: level === 'warn' ? 'warn' : 'info',
+              text: clean.slice(0, ALERT_TEXT_MAX),
+            },
+          ]
+        : [];
+    }),
+  );
+  return alerts
+    .sort((x, y) => (x.level === y.level ? 0 : x.level === 'warn' ? -1 : 1))
+    .slice(0, ALERTS_MAX);
+};
 
 export const STALE_DAYS = 14;
 const DAY_MS = 86_400_000;

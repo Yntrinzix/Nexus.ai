@@ -23,6 +23,7 @@ import {
   Ticket,
   Timer,
   TriangleAlert,
+  Users,
   X,
 } from 'lucide-react';
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useState } from 'react';
@@ -109,6 +110,7 @@ export function SessionCard({
             {model.agent}
           </span>
           <div className="flex items-center gap-1">
+            <FamilyBadge model={model} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Badge
@@ -342,6 +344,56 @@ function RepoLine({ model }: { model: RowModel }) {
           {facts.unpushed} unpushed
         </Chip>
       ) : null}
+    </p>
+  );
+}
+
+/** Header icon when other sessions have something for this one; amber when any is a warning. */
+function FamilyBadge({ model }: { model: RowModel }) {
+  const alerts = model.facts?.alerts ?? [];
+  if (!alerts.length) return null;
+  const warn = alerts.some((alert) => alert.level === 'warn');
+  const Glyph = warn ? TriangleAlert : Users;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          className={cn(
+            'family-badge flex items-center gap-0.5 text-xs tabular-nums',
+            warn ? 'warn text-amber-300' : 'text-sky-300',
+          )}
+          role="img"
+          aria-label={alerts.map((alert) => alert.text).join('; ')}
+        >
+          <Glyph className="size-3.5" />
+          {alerts.length > 1 && alerts.length}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>
+        {alerts.map((alert) => (
+          <div key={`${alert.source}:${alert.text}`}>{alert.text}</div>
+        ))}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Notes, links and collisions with other sessions (family hook). Hidden when there are none. */
+function FamilyLine({ model }: { model: RowModel }) {
+  const alerts = model.facts?.alerts ?? [];
+  if (!alerts.length) return null;
+  return (
+    <p className="family flex flex-wrap items-center gap-x-3 gap-y-1">
+      {alerts.map((alert) => (
+        <Chip
+          key={`${alert.source}:${alert.text}`}
+          icon={alert.level === 'warn' ? TriangleAlert : Users}
+          className={cn('family-alert', alert.level === 'warn' ? 'text-amber-300' : 'text-sky-300')}
+          title={alert.text}
+        >
+          {alert.text}
+        </Chip>
+      ))}
     </p>
   );
 }
@@ -620,6 +672,7 @@ function InfoAction({
         <DocsLine model={model} />
         <LineageLine model={model} onOpenParent={onOpenParent} />
         <RepoLine model={model} />
+        <FamilyLine model={model} />
         <ContextLine model={model} />
         {model.guess && (
           <p className="guess text-[11px] text-muted-foreground/70" title={GUESS_TEXT}>
