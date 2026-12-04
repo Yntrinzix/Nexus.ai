@@ -149,6 +149,19 @@ def branch_count(sid):
     return sum(1 for e in ledger.values() if isinstance(e, dict) and e.get("parentId") == sid and e.get("kind") == "branch")
 
 
+def reserve_numbers(sid, count):
+    """First of `count` branch numbers for `sid`. Remembers the last one handed out, because a branch only
+    reaches lineage.json once its session starts: back-to-back runs would otherwise all be "(branch 1)"."""
+    path = nexus_home() / "branch-numbers.json"
+    with family_store._store_lock():
+        issued = read_json(path) or {}
+        last = issued.get(sid) if isinstance(issued.get(sid), int) else 0
+        first = max(branch_count(sid), last) + 1
+        issued[sid] = first + count - 1
+        family_store._write_json(path, issued)
+    return first
+
+
 def now_iso():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
@@ -187,13 +200,13 @@ def write_handover(record):
     return done.returncode == 0
 
 
-def plan(action, count, record, at):
+def plan(action, count, record, at, first=None):
     """The shell commands to open, in order."""
     agent, cwd, sid, title = record.get("agent"), record.get("cwd"), record.get("sessionId"), record.get("title") or ""
     if action == "handover":
         command = continue_command(agent, cwd, sid, title)
         return [command] if command else []
-    first = branch_count(sid) + 1
+    first = first or branch_count(sid) + 1
     commands = [branch_command(agent, cwd, sid, title, at, "%s (branch %d)" % (title or sid[:8], first + k)) for k in range(count)]
     return [c for c in commands if c]
 
@@ -359,7 +372,10 @@ def main(argv=None):
         return 1
     if cwd:
         record = dict(record, cwd=cwd)
-    commands = plan(action, count, record, now_iso())
+    first = None
+    if action == "branch" and not dry and SESSION_ID.match(str(record.get("sessionId") or "")):
+        first = reserve_numbers(record["sessionId"], count)
+    commands = plan(action, count, record, now_iso(), first)
     if not commands:
         print("nexus-fork: this session's record can't be launched safely (agent, folder or id invalid)", file=sys.stderr)
         return 1

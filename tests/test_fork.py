@@ -100,6 +100,20 @@ class Plan(unittest.TestCase):
             self.assertIn("NEXUS_SESSION_TITLE='Nexus Enhancement (branch %d)'" % n, c)
             self.assertIn("NEXUS_LINK_KIND=branch", c)
 
+    def test_back_to_back_runs_get_distinct_numbers(self):
+        # Seen live: three separate `branch --cwd` runs were all titled "(branch 1)".
+        sent = []
+        with Home([record()], {"a": {"parentId": SID, "kind": "branch"}}), \
+                mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}), \
+                mock.patch.object(fork, "open_terminal", side_effect=lambda c: sent.append(c) or "opened"):
+            for _ in range(3):
+                self.assertEqual(run(["branch"])[0], 0)
+            self.assertEqual(run(["branch", "2"])[0], 0)
+            run(["branch", "--dry-run"])  # a dry run never uses up a number
+            self.assertEqual(run(["branch"])[0], 0)
+        titles = [c.split("NEXUS_SESSION_TITLE='")[1].split("'")[0] for c in sent]
+        self.assertEqual(titles, ["Nexus Enhancement (branch %d)" % n for n in (2, 3, 4, 5, 6, 7)])
+
     def test_handover_is_one_continuation(self):
         with Home([record()]):
             commands = fork.plan("handover", 1, record(), AT)
