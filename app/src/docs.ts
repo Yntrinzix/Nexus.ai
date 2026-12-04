@@ -11,7 +11,7 @@ import {
   ticketIds,
 } from './core/docs';
 import { copilotTouches, cortexTouches, type DocTouch, mergeTouches } from './core/history';
-import type { SessionRecord } from './core/record';
+import { parseRecord, type SessionRecord } from './core/record';
 
 /** Reads and launches, injectable so tests never touch real files or apps. */
 export interface DocsProbes {
@@ -116,10 +116,12 @@ export type OpenDocResult = 'opened' | 'not-listed' | 'missing' | 'no-vscode' | 
  */
 export const createDocs = ({
   home = homedir(),
+  nexusHome = join(home, '.nexus'),
   probes = defaultDocsProbes,
   vscode = VSCODE_CLI,
 }: {
   home?: string;
+  nexusHome?: string;
   probes?: DocsProbes;
   vscode?: string;
 } = {}) => {
@@ -243,12 +245,43 @@ export const createDocs = ({
     return { named: named.slice(0, NAMED_MAX), mentions: mentions.slice(0, MENTIONS_MAX) };
   };
 
+  /** Docs written by live sessions linked to this one (`$NEXUS_HOME/links.json`); closed ones have none. */
+  const linkedDocs = async (sessionId: string) => {
+    let table: unknown;
+    try {
+      table = JSON.parse((await probes.readText(join(nexusHome, 'links.json'))) ?? '{}');
+    } catch {
+      return [];
+    }
+    const ids = (table as Record<string, unknown> | null)?.[sessionId];
+    if (!Array.isArray(ids)) return [];
+    const valid = ids.filter((id): id is string => typeof id === 'string' && SESSION_ID.test(id));
+    const records = await Promise.all(
+      valid.map(async (id) => {
+        const text = await probes.readText(join(nexusHome, 'sessions', `${id}.json`));
+        const linked = text ? parseRecord(`${id}.json`, text) : null;
+        return linked?.sessionId === id ? linked : null;
+      }),
+    );
+    return records.flatMap((linked) =>
+      linked
+        ? [
+            {
+              title: linked.title || linked.sessionId.slice(0, 8),
+              docs: (linked.docs ?? []).filter((d) => d.kind === 'wrote'),
+            },
+          ]
+        : [],
+    );
+  };
+
   const list = async (record: SessionRecord): Promise<DocGroup[]> => {
     const ids = ticketIds([record.ticket, record.branch, record.title]);
-    const [ticketLists, repo, related] = await Promise.all([
+    const [ticketLists, repo, related, linked] = await Promise.all([
       Promise.all(ids.map(ticketDocs)),
       record.cwd ? repoDocs(record.cwd) : Promise.resolve(null),
       byTicket(ids),
+      linkedDocs(record.sessionId),
     ]);
     const ticket = ticketLists.flat();
     const touched = mergeTouches(record.docs ?? [], await resolveTouches(await fromLog(record)));
@@ -261,6 +294,7 @@ export const createDocs = ({
       named: related.named,
       mentions: related.mentions,
       handover: handover && (await probes.exists(handover)) ? [handover] : [],
+      linked,
       repo: repo?.changed ?? [],
     });
     listed.set(

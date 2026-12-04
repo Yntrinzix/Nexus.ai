@@ -3,7 +3,15 @@
  * `../docs.ts`. A path appears once, in the first group that lists it.
  */
 
-export type DocKind = 'wrote' | 'read' | 'ticket' | 'named' | 'mentions' | 'handover' | 'repo';
+export type DocKind =
+  | 'wrote'
+  | 'read'
+  | 'ticket'
+  | 'named'
+  | 'mentions'
+  | 'handover'
+  | 'linked'
+  | 'repo';
 
 export interface DocItem {
   path: string;
@@ -25,6 +33,8 @@ export interface DocSources {
   /** `~/.ai` docs whose text mentions one of them. */
   mentions?: readonly string[];
   handover: readonly string[];
+  /** Docs written by sessions Archangel linked to this one, one group each. */
+  linked?: readonly { title: string; docs: readonly { path: string; at: number }[] }[];
   repo: readonly string[];
 }
 
@@ -51,11 +61,17 @@ export const groupDocs = (sources: DocSources): DocGroup[] => {
     handover: take(sources.handover.map((path) => ({ path, kind: 'handover' as const }))),
     named: take((sources.named ?? []).map((path) => ({ path, kind: 'named' as const }))),
     mentions: take((sources.mentions ?? []).map((path) => ({ path, kind: 'mentions' as const }))),
+    linked: [],
     repo: take(sources.repo.map((path) => ({ path, kind: 'repo' as const }))),
   };
-  return GROUPS.flatMap(({ kind, title }) =>
-    byKind[kind].length ? [{ title, items: byKind[kind] }] : [],
-  );
+  const linked = (sources.linked ?? []).flatMap(({ title, docs }) => {
+    const items = take(docs.map((d) => ({ path: d.path, kind: 'linked' as const, at: d.at })));
+    return items.length ? [{ title: `From linked: ${title}`, items }] : [];
+  });
+  return GROUPS.flatMap(({ kind, title }) => [
+    ...(byKind[kind].length ? [{ title, items: byKind[kind] }] : []),
+    ...(kind === 'mentions' ? linked : []),
+  ]);
 };
 
 /** `docs: [~/.ai/docs/x.md, …]` from a progress.md frontmatter, with `~` expanded. */
@@ -124,8 +140,8 @@ export const docLinks = (groups: readonly DocGroup[], home: string, now: number)
               ? `~${folder.slice(home.length)}`
               : folder,
         note:
-          at !== undefined && (kind === 'wrote' || kind === 'read')
-            ? `${kind} ${ago(now - at)}`
+          at !== undefined && (kind === 'wrote' || kind === 'read' || kind === 'linked')
+            ? `${kind === 'linked' ? 'wrote' : kind} ${ago(now - at)}`
             : '',
       };
     }),
