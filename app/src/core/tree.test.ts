@@ -137,4 +137,15 @@ describe('buildTree', () => {
       [],
     );
   });
+
+  it('AC21: node order follows first-seen time, not the board order, so the layout stays put', () => {
+    const at = (since: number, parentId?: string) => ({ ...entry(parentId), since });
+    const ledger = { old: at(1), mid: at(2), kid: at(3, 'old'), fresh: at(9) };
+    const order = (rows: RowView[]) => buildTree(ledger, rows).nodes.map((n) => n.id);
+    const first = order([row('fresh'), row('mid'), row('kid')]);
+    expect(first).toEqual(['old', 'mid', 'kid', 'fresh']);
+    expect(order([row('kid'), row('fresh'), row('mid')])).toEqual(first);
+    const edges = (rows: RowView[]) => buildTree(ledger, rows).edges.map((e) => e.id);
+    expect(edges([row('mid'), row('kid')])).toEqual(edges([row('kid'), row('mid')]));
+  });
 });

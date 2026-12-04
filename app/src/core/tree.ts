@@ -102,7 +102,11 @@ export const buildTree = (
     }
   }
 
-  const nodes: TreeNode[] = [...include].map((id) => {
+  // Oldest first by when Nexus first saw each session, so the layout never reshuffles when the
+  // board's status sort does; a new session lands after the existing ones.
+  const since = (id: string) => ledger[id]?.since ?? ledger[id]?.seen ?? Number.MAX_SAFE_INTEGER;
+  const ordered = [...include].sort((a, b) => since(a) - since(b) || a.localeCompare(b));
+  const nodes: TreeNode[] = ordered.map((id) => {
     const row = live.get(id);
     return {
       id,
@@ -114,7 +118,7 @@ export const buildTree = (
     };
   });
   const edges: TreeEdge[] = [];
-  for (const id of include) {
+  for (const id of ordered) {
     const link = linkOf(id);
     if (link && include.has(link.parentId))
       edges.push({
