@@ -42,9 +42,11 @@ def session(sid):
     return store._json(store.home() / "sessions" / ("%s.json" % sid), {})
 
 
-def titles():
+def titles(ids=None):
+    """Titles for `ids` only (the ledger keeps growing; this runs on every prompt)."""
     ledger = store._json(store.home() / "lineage.json", {})
-    out = {k: v.get("title") or "" for k, v in ledger.items() if isinstance(v, dict)}
+    wanted = set(ids) if ids is not None else set(ledger)
+    out = {k: v.get("title") or "" for k, v in ledger.items() if isinstance(v, dict) and k in wanted}
     for sid in list(out):
         rec = session(sid) if store.SESSION_ID.match(sid) else {}
         if rec.get("title"):
@@ -85,7 +87,7 @@ def changed_files(sid, cwd=None):
     tracked = git(cwd, "diff", "--name-only", start)
     if tracked is None:
         return None
-    untracked = git(cwd, "ls-files", "--others", "--exclude-standard") or ""
+    untracked = git(cwd, "ls-files", "--others", "--exclude-standard", "--full-name") or ""  # root-relative, like diff
     return sorted({f for f in (tracked + untracked).splitlines() if f.strip()})
 
 
@@ -137,7 +139,7 @@ def check_idle(child, parent, known, now_ms):
 def prompt(sid, payload, now=None):
     now_ms = int((now if now is not None else time.time()) * 1000)
     fam = store.family(sid)
-    known = titles()
+    known = titles([sid] + ([fam["parent"]] if fam["parent"] else []) + fam["children"])
     if fam["parent"]:
         record_start(sid, session(sid).get("cwd") or payload.get("cwd"))
         if store._json(store.alerts_file(sid), {}).get("merge"):

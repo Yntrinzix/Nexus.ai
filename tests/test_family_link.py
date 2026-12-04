@@ -41,10 +41,12 @@ class Links(unittest.TestCase):
         store.link(ME, Y)
         first = self.lines()
         self.assertEqual(len(first), 1)
-        self.assertTrue(first[0].startswith("Linked Session Y: thinking · nexus/feat/x"))
+        self.assertTrue(first[0].startswith("Linked Session Y: working · nexus/feat/x"))
         self.assertEqual(self.lines(), [])
         self.live(Y, state="done")
-        self.assertEqual(self.lines(), ["Linked Session Y: done · nexus/feat/x"])
+        self.assertEqual(self.lines(), [], "thinking/done flicker of a busy session is not news (QA-009)")
+        self.live(Y, state="needs-you")
+        self.assertEqual(self.lines(), ["Linked Session Y: waiting on Archangel · nexus/feat/x"])
         self.assertEqual(self.lines(), [])
 
     def test_AC_C2_first_line_after_linking_says_how_to_search_without_a_cutoff(self):
@@ -53,7 +55,7 @@ class Links(unittest.TestCase):
         first = self.lines()[0]
         self.assertIn('recall.py search cortex %s "<words>"' % Y, first)
         self.assertNotIn("--before", first)
-        self.live(Y, state="done")
+        self.live(Y, state="needs-you")
         self.assertNotIn("recall.py", self.lines()[0])
 
     def test_AC_C3_unlinked_sessions_are_never_mentioned(self):

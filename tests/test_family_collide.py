@@ -49,11 +49,11 @@ class Collide(unittest.TestCase):
         self.tmp.cleanup()
 
     def session(self, sid, cwd):
-        rec = {"sessionId": sid, "pid": sid, "title": "Title %s" % sid[-1], "cwd": cwd}
+        rec = {"sessionId": sid, "pid": sid, "title": "Title %s" % sid[-1], "cwd": cwd, "updated": int(NOW * 1000)}
         (self.home / "sessions" / ("%s.json" % sid)).write_text(json.dumps(rec))
 
-    def edit(self, sid, path, cwd=None, at=NOW):
-        payload = {"tool_input": {"file_path": str(path)}, "cwd": str(cwd or self.repo)}
+    def edit(self, sid, path, cwd=None, at=NOW, tool="Edit"):
+        payload = {"tool_name": tool, "tool_input": {"file_path": str(path)}, "cwd": str(cwd or self.repo)}
         return collide.on_tool(sid, payload, now=at)
 
     def chips(self, sid):
@@ -128,6 +128,49 @@ class Collide(unittest.TestCase):
     def test_listed_as_family_provider(self):
         self.assertIn("collide", __import__("family").PROVIDERS)
         self.assertTrue(callable(collide.PROVIDES["tool"]))
+
+
+class QaRound2(Collide):
+    def test_reads_greps_and_folders_never_count(self):
+        f = self.repo / "README.md"
+        f.write_text("x")
+        for tool in ("Read", "Grep", "Glob", "view"):
+            self.assertEqual(self.edit(A, f, tool=tool), [], tool)
+            self.assertEqual(self.edit(B, f, tool=tool), [], tool)
+        self.assertEqual(self.edit(A, self.repo, tool="Write"), [])  # a folder, not a file
+        self.assertEqual(self.chips(A), [])
+
+    def test_copilot_and_mcp_write_tool_names_count(self):
+        f = self.repo / "a.py"
+        self.edit(A, f, tool="str_replace_editor")
+        self.assertTrue(self.edit(B, f, tool="mcp__fs__write"))
+
+    def test_warning_is_paid_for_once_per_new_edit(self):
+        f = self.repo / "main.ts"
+        self.edit(A, f)
+        self.assertEqual(len(self.edit(B, f, at=NOW + 60)), 1)
+        self.assertEqual(self.edit(B, f, at=NOW + 120), [])  # same overlap, already told
+        self.edit(A, f, at=NOW + 180)  # A edits again: that is news
+        self.assertEqual(len(self.edit(B, f, at=NOW + 240)), 1)
+
+    def test_old_edits_age_out(self):
+        f = self.repo / "old.ts"
+        self.edit(A, f)
+        self.assertEqual(self.edit(B, f, at=NOW + collide.WINDOW_MS / 1000 + 5), [])
+
+    def test_shared_checkout_shows_on_a_session_that_has_not_edited(self):
+        self.session(B, cwd=str(self.repo))
+        self.edit(A, self.repo / "x.ts")
+        self.assertIn("shares this checkout", json.dumps(self.chips(B)))
+
+    def test_stale_record_with_a_reused_pid_is_not_live(self):
+        rec = json.loads((self.home / "sessions" / ("%s.json" % B)).read_text())
+        rec["updated"] = int(NOW * 1000) - collide.STALE_MS - 1
+        (self.home / "sessions" / ("%s.json" % B)).write_text(json.dumps(rec))
+        self.assertNotIn(B, collide.live_sessions(int(NOW * 1000)))
+
+    def test_dotdot_named_file_is_inside_the_repo(self):
+        self.assertEqual(collide.toplevel(self.repo / "..foo")[1], "..foo")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@ only: a softer info chip. Alerts are rebuilt from scratch each time, so a closed
 
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,6 +20,15 @@ import family_store  # noqa: E402
 WRITES_MAX = 200
 PATH_KEYS = ("file_path", "path", "filePath")  # same keys as status.py's doc_paths
 SOURCE = "collisions"
+WINDOW_MS = 2 * 3600 * 1000  # an edit older than this no longer counts as "also editing"
+# Only tools that change a file count; reads, greps and globs name paths too (Cortex and Copilot names).
+WRITE_TOOLS = {"edit", "write", "multiedit", "notebookedit", "notebook_edit", "create", "str_replace",
+               "str_replace_editor", "apply_patch", "insert"}
+
+
+def is_write(payload):
+    tool = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
+    return tool.rsplit("__", 1)[-1] in WRITE_TOOLS
 
 
 def tool_args(payload):
@@ -46,37 +54,62 @@ def target(payload):
     return None
 
 
-def toplevel(path):
-    """(git toplevel, file relative to it), or (None, None) outside a repo."""
-    folder = path if path.is_dir() else path.parent
+def find_top(folder):
+    """The checkout root above `folder` (the first one holding .git, a dir or a worktree's file), or None.
+    No git process: this runs on every write tool call."""
+    folder = Path(os.path.realpath(str(folder)))
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent  # a file (or folder) about to be created
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=1
-        )
-    except (OSError, subprocess.SubprocessError):
+    for candidate in [folder, *folder.parents]:
+        if (candidate / ".git").exists():
+            return str(candidate)
+    return None
+
+
+def toplevel(path):
+    """(checkout root, file relative to it), or (None, None) outside a repo or for a folder."""
+    if path.is_dir():
         return None, None
-    top = out.stdout.strip()
-    if out.returncode or not top:
+    top = find_top(path.parent)
+    if not top:
         return None, None
-    real_top, real_path = os.path.realpath(top), os.path.realpath(str(path))
-    rel = os.path.relpath(real_path, real_top)
-    return (real_top, rel) if not rel.startswith("..") else (None, None)
+    rel = os.path.relpath(os.path.realpath(str(path)), top)
+    if rel in (".", "..") or rel.startswith(".." + os.sep):
+        return None, None
+    return top, rel
 
 
 def writes_file(sid):
     return family_store.home() / "writes" / ("%s.json" % sid)
 
 
-def writes(sid):
-    return [w for w in family_store._json(writes_file(sid), []) if isinstance(w, dict)]
+def writes(sid, now_ms=None):
+    """This session's recorded edits, only those inside the window when `now_ms` is given."""
+    found = [w for w in family_store._json(writes_file(sid), []) if isinstance(w, dict)]
+    if now_ms is None:
+        return found
+    return [w for w in found if now_ms - int(w.get("at") or 0) < WINDOW_MS]
 
 
 def record(sid, top, rel, now):
-    kept = [w for w in writes(sid) if not (w.get("toplevel") == top and w.get("file") == rel)]
-    kept.append({"toplevel": top, "file": rel, "sid": sid, "at": now})
-    family_store._write_json(writes_file(sid), kept[-WRITES_MAX:])
+    with family_store._store_lock():
+        kept = [w for w in writes(sid) if not (w.get("toplevel") == top and w.get("file") == rel)]
+        kept.append({"toplevel": top, "file": rel, "sid": sid, "at": now})
+        family_store._write_json(writes_file(sid), kept[-WRITES_MAX:])
+
+
+def sent_file(sid):
+    return family_store.home() / "writes" / ("%s.sent.json" % sid)
+
+
+def unsent(sid, keys):
+    """The keys not yet told to this session's agent; marks them told. A warning is paid for once."""
+    with family_store._store_lock():
+        told = set(family_store._json(sent_file(sid), []))
+        new = [k for k in keys if k not in told]
+        if new:
+            family_store._write_json(sent_file(sid), sorted(told | set(new))[-WRITES_MAX:])
+    return new
 
 
 def alive(pid):
@@ -97,14 +130,19 @@ def alive(pid):
     return True
 
 
-def live_sessions():
-    """{sid: session record} for sessions whose file exists and whose agent pid still runs."""
+STALE_MS = 12 * 3600 * 1000  # a record untouched this long is not trusted as live (its pid may be reused)
+
+
+def live_sessions(now_ms=None):
+    """{sid: session record} for sessions whose file exists, was updated recently and whose pid still runs."""
+    now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     found = {}
     folder = family_store.home() / "sessions"
     for path in folder.glob("*.json") if folder.is_dir() else []:
         rec = family_store._json(path, {})
         sid = str(rec.get("sessionId") or path.stem)
-        if family_store.SESSION_ID.match(sid) and alive(rec.get("pid")):
+        fresh = now_ms - int(rec.get("updated") or rec.get("started") or 0) < STALE_MS
+        if family_store.SESSION_ID.match(sid) and fresh and alive(rec.get("pid")):
             found[sid] = rec
     return found
 
@@ -122,20 +160,25 @@ def ago(at_ms, now_ms):
     return "%dh ago" % (secs // 3600)
 
 
+def tops_of(sid, rec, now_ms):
+    """Checkouts a session is in: where it edited recently, plus the one it runs in."""
+    tops = {w.get("toplevel") for w in writes(sid, now_ms) if w.get("toplevel")}
+    cwd = rec.get("cwd") if isinstance(rec, dict) else None
+    here = find_top(cwd) if cwd and os.path.isdir(str(cwd)) else None
+    return tops | ({here} if here else set())
+
+
 def overlaps(sid, live, now_ms):
     """(same-file hits, shared-checkout sids) for `sid` against the other live sessions."""
-    mine = writes(sid)
+    mine = writes(sid, now_ms)
     my_files = {(w.get("toplevel"), w.get("file")) for w in mine}
-    my_tops = {w.get("toplevel") for w in mine}
+    my_tops = tops_of(sid, live.get(sid, {}), now_ms)
     hits, shared = [], []
     for other, rec in sorted(live.items()):
         if other == sid:
             continue
-        theirs = writes(other)
-        tops = {w.get("toplevel") for w in theirs}
-        cwd = os.path.realpath(str(rec.get("cwd") or "")) if rec.get("cwd") else ""
-        tops |= {t for t in my_tops if t and cwd and (cwd == t or cwd.startswith(t + os.sep))}
-        if my_tops & tops:
+        theirs = writes(other, now_ms)
+        if my_tops & tops_of(other, rec, now_ms):
             shared.append(other)
         for w in theirs:
             if (w.get("toplevel"), w.get("file")) in my_files:
@@ -165,26 +208,27 @@ def has_chips(sid):
 
 def on_tool(sid, payload, now=None):
     now_ms = int((now if now is not None else time.time()) * 1000)
-    path = target(payload)
+    path = target(payload) if is_write(payload) else None
     top, rel = toplevel(path) if path is not None else (None, None)
     if not top:
         if has_chips(sid):
-            refresh(sid, live_sessions(), now_ms)  # a session that closed since stops showing here
+            refresh(sid, live_sessions(now_ms), now_ms)  # a session that closed since stops showing here
         return []
-    live = live_sessions()
+    live = live_sessions(now_ms)
     record(sid, top, rel, now_ms)
     refresh(sid, live, now_ms)
     _, shared = overlaps(sid, live, now_ms)
     for other in shared:
         refresh(other, live, now_ms)  # both cards show it
-    lines = []
+    found = {}
     for other in sorted(live):
         if other == sid:
             continue
-        for w in writes(other):
+        for w in writes(other, now_ms):
             if w.get("toplevel") == top and w.get("file") == rel:
-                lines.append("⚠ %s was also edited by %s %s" % (rel, name(live[other], other), ago(w.get("at"), now_ms)))
-    return lines[:3]
+                key = "%s|%s|%s|%s" % (other, top, rel, w.get("at"))
+                found[key] = "⚠ %s was also edited by %s %s" % (rel, name(live[other], other), ago(w.get("at"), now_ms))
+    return [found[k] for k in unsent(sid, sorted(found))][:3]
 
 
 PROVIDES = {"tool": on_tool}

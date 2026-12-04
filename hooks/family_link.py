@@ -47,12 +47,13 @@ def ago(ms):
 
 
 def snapshot(rec):
-    """What a line reports, minus the clock. None means closed."""
+    """What a line reports, minus the clock and the thinking/done flicker of a busy session. None means closed."""
     if rec is None:
         return {"closed": True}
     doc = last_wrote(rec)
+    state = str(rec.get("state") or "idle")
     return {
-        "state": str(rec.get("state") or "idle"),
+        "state": state if state in ("needs-you", "error") else "open",
         "where": "/".join(x for x in (str(rec.get("repo") or ""), str(rec.get("branch") or "")) if x),
         "doc": doc["path"] if doc else "",
         "docAt": int(doc.get("at") or 0) if doc else 0,
@@ -66,7 +67,7 @@ def fingerprint(snap):
 def line(title, snap, now_ms):
     if snap.get("closed"):
         return "Linked %s: closed" % title
-    parts = [snap["state"]]
+    parts = [{"open": "working", "needs-you": "waiting on Archangel"}.get(snap["state"], snap["state"])]
     if snap["where"]:
         parts.append(snap["where"])
     if snap["doc"]:
@@ -97,7 +98,8 @@ def prompt(sid, payload, now=None):
             text += ". Search it: " + RECALL % (agent, other)
         lines.append(text)
     if fresh != seen:
-        family_store._write_json(seen_file(sid), fresh)  # unlinked sessions drop out here
+        with family_store._store_lock():
+            family_store._write_json(seen_file(sid), fresh)  # unlinked sessions drop out here
     return lines
 
 

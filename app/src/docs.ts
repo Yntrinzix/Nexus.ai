@@ -268,7 +268,13 @@ export const createDocs = ({
         ? [
             {
               title: linked.title || linked.sessionId.slice(0, 8),
-              docs: (linked.docs ?? []).filter((d) => d.kind === 'wrote'),
+              // Only ~/.ai docs, whatever another session's record claims (it is opened from here).
+              docs: (linked.docs ?? []).filter(
+                (d) =>
+                  d.kind === 'wrote' &&
+                  d.path.startsWith(`${ai}/`) &&
+                  !d.path.split('/').includes('..'),
+              ),
             },
           ]
         : [],

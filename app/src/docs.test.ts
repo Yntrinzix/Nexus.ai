@@ -252,6 +252,11 @@ describe('backfill from the session log', () => {
     ]);
     expect(await docs.open(ME, '/h/.ai/Knowledge/theirs.md')).toBe('missing');
     expect(await docs.open(ME, '/h/.ai/Knowledge/z.md')).toBe('not-listed');
+    // QA-011: a linked record naming a doc outside ~/.ai never lists it, so it can't be opened from here.
+    nexus[`/n/sessions/${Y}.json`] = session(Y, 'Sibling', '/etc/secret.md');
+    const outside = await docs.list(record({ sessionId: ME }));
+    expect(outside.flatMap((g) => g.items).some((i) => i.path === '/etc/secret.md')).toBe(false);
+    expect(await docs.open(ME, '/etc/secret.md')).toBe('not-listed');
     nexus['/n/links.json'] = 'not json';
     expect(
       (await docs.list(record({ sessionId: ME }))).some((g) => g.title.startsWith('From')),
