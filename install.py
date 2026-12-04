@@ -26,6 +26,7 @@ STATUS = Path(__file__).resolve().parent / "hooks" / "status.py"
 RECALL = Path(__file__).resolve().parent / "hooks" / "recall.py"
 BRIEF_RUN = Path(__file__).resolve().parent / "brief" / "run.py"
 NEXUS_STATUS = Path(__file__).resolve().parent / "bin" / "nexus-status"
+NEXUS_FORK = Path(__file__).resolve().parent / "bin" / "nexus-fork"
 BRIEF_LABEL = "ai.nexus.brief"
 COPILOT_EVENTS = ["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]
 CORTEX_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]
@@ -132,6 +133,7 @@ def show(changes):
 def link_recall(uninstall, dry):
     """$NEXUS_HOME/bin/recall.py → this repo's copy, so Nexus branches can name one short, stable path."""
     link_bin(RECALL, uninstall, dry)
+    link_bin(NEXUS_FORK, uninstall, dry)  # `nexus-fork`: "branch 3" / "handover" from inside a session
 
 
 def link_bin(target, uninstall, dry):

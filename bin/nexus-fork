@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Branch or hand over the agent session you are typing in, exactly like the Nexus card buttons.
+
+  nexus-fork branch [N]   open N new terminals (1-5, default 1), each a lazy-recall branch of this session
+  nexus-fork handover     write the handover now, then open one terminal that continues this session
+  --dry-run               print the commands instead of opening terminals
+
+The session is found from CORTEX_SESSION_ID, else by walking up from this process to a pid that
+$NEXUS_HOME/sessions knows (Copilot). The prompts and shell commands match app/src/terminal/commands.ts;
+tests/fixtures/fork-golden.json holds both sides to the same output.
+"""
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SESSION_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+RECALL = "~/.nexus/bin/recall.py"
+MAX_BRANCHES = 5
+OPEN_SCRIPT = """on run argv
+  tell application "Terminal"
+    do script (item 1 of argv)
+    activate
+  end tell
+  return "ok"
+end run"""
+
+
+def nexus_home():
+    return Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+
+
+def shell_quote(value):
+    return "'%s'" % value.replace("'", "'\\''")
+
+
+def agent_name(agent):
+    return "Copilot" if agent == "copilot" else "Cortex"
+
+
+def continue_prompt(agent, sid, title):
+    return " ".join([
+        "Continuing from %s session %s%s, whose context was getting long." % (agent_name(agent), sid, ' ("%s")' % title if title else ""),
+        "The session-start hook points you at the handover for this branch when there is one: read it first.",
+        "For more detail, run: cortex conversations transcript --output=json %s" % sid
+        if agent == "cortex" else "The previous Copilot session id is %s." % sid,
+        "Then summarise where things stand in a few lines and ask me what is next.",
+    ])
+
+
+def launch(agent, prompt):
+    return ("copilot -i %s" if agent == "copilot" else "cortex %s") % shell_quote(prompt)
+
+
+def valid(agent, cwd, sid):
+    return bool(SESSION_ID.match(sid or "")) and agent in ("cortex", "copilot") and bool(cwd)
+
+
+def continue_command(agent, cwd, parent, title):
+    if not valid(agent, cwd, parent):
+        return None
+    name = "%s (cont.)" % (title or parent[:8])
+    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_SESSION_TITLE=%s %s" % (
+        shell_quote(cwd), shell_quote(parent), shell_quote(name), launch(agent, continue_prompt(agent, parent, title)))
+
+
+def branch_prompt(agent, sid, title, at):
+    def recall(mode, extra=""):
+        return "python3 %s %s %s %s%s --before %s" % (RECALL, mode, agent, sid, extra, at)
+    return " ".join([
+        "You are a branch of %s session %s%s, made at %s." % (agent_name(agent), sid, ' ("%s")' % title if title else "", at),
+        "Its history is NOT loaded, to save tokens. Use lazy recall:",
+        "(1) Now run `%s` (my messages from it, one line each) and keep it as your topic index." % recall("index"),
+        '(2) Before answering anything that may touch work from that session, or when I write "from parent:", run `%s`. If nothing matches, try other words.' % recall("search", ' "<keywords>"'),
+        '(3) Use only what it returns, say where it came from (e.g. "from the parent, #154"), and if nothing relevant turns up, say so instead of guessing.',
+        "(4) Never load the whole parent transcript.",
+        "Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.",
+    ])
+
+
+def branch_command(agent, cwd, parent, title, at, name):
+    if not valid(agent, cwd, parent):
+        return None
+    if not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$", at):
+        return None
+    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=%s %s" % (
+        shell_quote(cwd), shell_quote(parent), shell_quote(name), launch(agent, branch_prompt(agent, parent, title, at)))
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def parent_pid(pid):
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        return int(out.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def find_session(env=os.environ, start_pid=None, ppid=parent_pid):
+    """This session's record from $NEXUS_HOME/sessions, or None."""
+    sessions = nexus_home() / "sessions"
+    sid = env.get("CORTEX_SESSION_ID", "")
+    if SESSION_ID.match(sid):
+        record = read_json(sessions / ("%s.json" % sid))
+        if record:
+            return record
+    by_pid = {}
+    for path in sessions.glob("*.json"):
+        record = read_json(path)
+        if isinstance(record, dict) and record.get("pid"):
+            by_pid[int(record["pid"])] = record
+    pid = start_pid or os.getppid()
+    for _ in range(12):  # agent → shell → this script is a few hops; stop well before launchd
+        if pid <= 1:
+            break
+        if pid in by_pid:
+            return by_pid[pid]
+        pid = ppid(pid)
+    return None
+
+
+def branch_count(sid):
+    ledger = read_json(nexus_home() / "lineage.json") or {}
+    return sum(1 for e in ledger.values() if isinstance(e, dict) and e.get("parentId") == sid and e.get("kind") == "branch")
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def launcher(command):
+    """A private one-shot script holding the command; returns the short line typed into the window.
+
+    Typing the ~1.2 KB command itself into several windows still starting zsh gets it mangled
+    (lost closing quote, shell stuck at `quote>`): 1 of 4 survived a burst, 4 of 4 once short.
+    """
+    folder = nexus_home() / "launch"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="fork-", suffix=".sh", dir=folder)  # 0600
+    with os.fdopen(fd, "w") as script:
+        script.write('rm -f -- "$0"\n%s\n' % command)
+    return "sh %s" % shell_quote(path)
+
+
+def open_terminal(command):
+    result = subprocess.run(["osascript", "-e", OPEN_SCRIPT, launcher(command)], capture_output=True, text=True, timeout=15)
+    if result.returncode == 0:
+        return "opened"
+    return "denied" if "(-1743)" in result.stderr else "error"
+
+
+def write_handover(record):
+    script = Path.home() / ".ai" / "harness" / "hooks" / "handover.py"
+    if not script.exists():
+        print("warning: %s not found, continuing without a fresh handover" % script, file=sys.stderr)
+        return False
+    payload = json.dumps({"session_id": record["sessionId"], "cwd": record["cwd"]})
+    done = subprocess.run([sys.executable, str(script), "end", "--harness", record["agent"]],
+                          input=payload, cwd=record["cwd"], capture_output=True, text=True, timeout=20)
+    if done.returncode != 0:
+        print("warning: handover.py exited %d" % done.returncode, file=sys.stderr)
+    return done.returncode == 0
+
+
+def plan(action, count, record, at):
+    """The shell commands to open, in order."""
+    agent, cwd, sid, title = record.get("agent"), record.get("cwd"), record.get("sessionId"), record.get("title") or ""
+    if action == "handover":
+        command = continue_command(agent, cwd, sid, title)
+        return [command] if command else []
+    first = branch_count(sid) + 1
+    commands = [branch_command(agent, cwd, sid, title, at, "%s (branch %d)" % (title or sid[:8], first + k)) for k in range(count)]
+    return [c for c in commands if c]
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    dry = "--dry-run" in args
+    args = [a for a in args if a != "--dry-run"]
+    if not args or args[0] not in ("branch", "handover") or len(args) > 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    action = args[0]
+    count = 1
+    if action == "branch" and len(args) == 2:
+        if not args[1].isdigit() or not 1 <= int(args[1]) <= MAX_BRANCHES:
+            print("nexus-fork: branch count must be 1-%d" % MAX_BRANCHES, file=sys.stderr)
+            return 2
+        count = int(args[1])
+    elif len(args) == 2:
+        print("nexus-fork: handover takes no count", file=sys.stderr)
+        return 2
+    record = find_session()
+    if not record:
+        print("nexus-fork: can't tell which session this is (no Nexus record for it). Is the Nexus hook installed?", file=sys.stderr)
+        return 1
+    commands = plan(action, count, record, now_iso())
+    if not commands:
+        print("nexus-fork: this session's record can't be launched safely (agent, folder or id invalid)", file=sys.stderr)
+        return 1
+    if dry:
+        print("\n".join(commands))
+        return 0
+    if action == "handover":
+        write_handover(record)
+    results = []
+    for n, command in enumerate(commands):
+        if n:
+            time.sleep(0.5)  # lets each new window's login shell start before the next one opens
+        results.append(open_terminal(command))
+    for result in results:
+        print(result)
+    if "denied" in results:
+        print("nexus-fork: macOS blocked Terminal automation; allow it in System Settings > Privacy & Security > Automation", file=sys.stderr)
+    return 0 if all(r == "opened" for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
