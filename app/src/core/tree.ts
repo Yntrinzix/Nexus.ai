@@ -12,6 +12,10 @@ export interface TreeNode {
   agent: string;
   /** Live: open on the board now. Closed: only in the ledger, resumable from the node. */
   live: boolean;
+  /** The pinned Overlord session, tagged on its card. */
+  overlord?: boolean;
+  /** Closed nodes only: the live sessions whose family pulled this one in. */
+  owners?: string[];
 }
 
 export interface TreeEdge {
@@ -21,6 +25,8 @@ export interface TreeEdge {
   /** Child. */
   target: string;
   kind: 'branch' | 'continue';
+  /** Joins two shown nodes across hidden closed ones; drawn dashed. */
+  bridged?: boolean;
 }
 
 export interface TreeGraph {
@@ -35,8 +41,19 @@ interface Link {
   kind: 'branch' | 'continue';
 }
 
-export const buildTree = (ledger: Ledger, rows: readonly RowView[]): TreeGraph => {
-  const live = new Map(rows.filter((row) => !row.gone).map((row) => [row.id, row]));
+/**
+ * `overlord` is the pinned Overlord row. It already has its own card on the board, so it joins
+ * the tree only when it has a parent or children, and is drawn when another session reaches it.
+ */
+export const buildTree = (
+  ledger: Ledger,
+  rows: readonly RowView[],
+  overlord: RowView | null = null,
+): TreeGraph => {
+  const pinned = overlord && !overlord.gone ? overlord : null;
+  const live = new Map(
+    [...rows, ...(pinned ? [pinned] : [])].filter((row) => !row.gone).map((row) => [row.id, row]),
+  );
   // A live row knows its parent before the ledger write lands; the ledger wins once it has one.
   const linkOf = (id: string): Link | undefined => {
     const entry = ledger[id];
@@ -54,14 +71,22 @@ export const buildTree = (ledger: Ledger, rows: readonly RowView[]): TreeGraph =
     children.set(link.parentId, [...(children.get(link.parentId) ?? []), id]);
   }
 
+  const roots = [...live.keys()].filter(
+    (id) => id !== pinned?.id || linkOf(id) !== undefined || children.has(id),
+  );
   const include = new Set<string>();
-  for (const id of live.keys()) {
+  const owners = new Map<string, Set<string>>();
+  const own = (node: string, owner: string) => {
+    include.add(node);
+    if (!live.has(node)) owners.set(node, (owners.get(node) ?? new Set()).add(owner));
+  };
+  for (const id of roots) {
     include.add(id);
     const ancestors = ledger[id] ? chainOf(ledger, id) : [];
     const direct = linkOf(id)?.parentId;
     if (direct && !ancestors.includes(direct))
       ancestors.unshift(direct, ...chainOf(ledger, direct));
-    for (const ancestor of ancestors.slice(0, MAX_DEPTH)) include.add(ancestor);
+    for (const ancestor of ancestors.slice(0, MAX_DEPTH)) own(ancestor, id);
     // Descendants, breadth first; its own visited set, so cycles end and order doesn't matter.
     const seen = new Set([id]);
     let frontier = [id];
@@ -70,7 +95,7 @@ export const buildTree = (ledger: Ledger, rows: readonly RowView[]): TreeGraph =
         (children.get(parent) ?? []).filter((child) => {
           if (seen.has(child)) return false;
           seen.add(child);
-          include.add(child);
+          own(child, id);
           return true;
         }),
       );
@@ -84,6 +109,8 @@ export const buildTree = (ledger: Ledger, rows: readonly RowView[]): TreeGraph =
       label: row?.label || labelOf(ledger, id),
       agent: row?.agent || ledger[id]?.agent || '',
       live: row !== undefined,
+      ...(id === pinned?.id ? { overlord: true } : {}),
+      ...(row ? {} : { owners: [...(owners.get(id) ?? [])].sort() }),
     };
   });
   const edges: TreeEdge[] = [];
@@ -98,4 +125,50 @@ export const buildTree = (ledger: Ledger, rows: readonly RowView[]): TreeGraph =
       });
   }
   return { nodes, edges };
+};
+
+/** Closed relatives each live card would show, keyed by the live session. */
+export const inactiveCounts = (graph: TreeGraph) => {
+  const counts = new Map<string, number>();
+  for (const node of graph.nodes)
+    for (const owner of node.owners ?? []) counts.set(owner, (counts.get(owner) ?? 0) + 1);
+  return counts;
+};
+
+/**
+ * Drops closed nodes whose every owner has hidden its inactive family. A child whose parent
+ * went is joined to its nearest shown ancestor with a bridged edge, so related cards stay linked.
+ */
+export const hideInactive = (graph: TreeGraph, hidden: ReadonlySet<string>): TreeGraph => {
+  if (hidden.size === 0) return graph;
+  const shown = new Set(
+    graph.nodes
+      .filter((node) => node.live || (node.owners ?? []).some((owner) => !hidden.has(owner)))
+      .map((node) => node.id),
+  );
+  const parentEdge = new Map(graph.edges.map((edge) => [edge.target, edge]));
+  const edges: TreeEdge[] = [];
+  for (const id of shown) {
+    const direct = parentEdge.get(id);
+    if (!direct) continue;
+    let up: TreeEdge | undefined = direct;
+    let hops = 0;
+    while (up && !shown.has(up.source) && hops < MAX_DEPTH) {
+      up = parentEdge.get(up.source);
+      hops++;
+    }
+    if (!up || !shown.has(up.source)) continue;
+    edges.push(
+      hops === 0
+        ? direct
+        : {
+            id: `${up.source}>${id}`,
+            source: up.source,
+            target: id,
+            kind: direct.kind,
+            bridged: true,
+          },
+    );
+  }
+  return { nodes: graph.nodes.filter((node) => shown.has(node.id)), edges };
 };

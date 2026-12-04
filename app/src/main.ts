@@ -250,7 +250,7 @@ const render = () => {
     overlord,
     permission: adapter.permission,
     settings: settingsView(),
-    tree: buildTree(ledger, rows),
+    tree: buildTree(ledger, rows, overlord),
   };
   win?.webContents.send(CH.sessions, push);
 };

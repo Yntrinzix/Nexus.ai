@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RowView } from './board';
 import type { Ledger, LineageEntry } from './lineage';
-import { buildTree } from './tree';
+import { buildTree, hideInactive, inactiveCounts } from './tree';
 
 const row = (id: string, over: Partial<RowView> = {}) =>
   ({ id, agent: 'cortex', label: `live-${id}`, gone: false, parent: null, ...over }) as RowView;
@@ -97,5 +97,44 @@ describe('buildTree', () => {
   it('expands descendants of a node already added as an ancestor', () => {
     const ledger = { g: entry(), p: entry('g'), c: entry('p'), sib: entry('p', 'branch') };
     expect(ids(buildTree(ledger, [row('c'), row('g')]))).toEqual(['c', 'g', 'p', 'sib']);
+  });
+
+  it('AC12: closed nodes record which live cards own them, and each card counts its own', () => {
+    const graph = buildTree({ p: entry(), a: entry('p'), k: entry('a') }, [row('a'), row('z')]);
+    expect(graph.nodes.find((n) => n.id === 'p')?.owners).toEqual(['a']);
+    expect(inactiveCounts(graph)).toEqual(new Map([['a', 2]]));
+  });
+
+  it('AC13: hiding a card drops only closed nodes no other shown card still owns', () => {
+    const ledger = { p: entry(), a: entry('p'), b: entry('p', 'branch'), k: entry('a') };
+    const graph = buildTree(ledger, [row('a'), row('b')]);
+    expect(ids(hideInactive(graph, new Set(['a'])))).toEqual(['a', 'b', 'p']);
+    expect(ids(hideInactive(graph, new Set(['a', 'b'])))).toEqual(['a', 'b']);
+    expect(hideInactive(graph, new Set())).toBe(graph);
+  });
+
+  it('AC14: live cards around a hidden closed parent are joined by a bridged edge', () => {
+    const graph = buildTree({ g: entry(), p: entry('g'), c: entry('p', 'branch') }, [
+      row('g'),
+      row('c'),
+    ]);
+    const shown = hideInactive(graph, new Set(['g', 'c']));
+    expect(ids(shown)).toEqual(['c', 'g']);
+    expect(shown.edges).toEqual([
+      { id: 'g>c', source: 'g', target: 'c', kind: 'branch', bridged: true },
+    ]);
+  });
+
+  it('AC19: the pinned Overlord joins the tree only when it has a parent or children', () => {
+    const overlord = row('o');
+    expect(ids(buildTree({}, [row('a')], overlord))).toEqual(['a']);
+    const branched = buildTree({ o: entry(), b: entry('o', 'branch') }, [row('b')], overlord);
+    expect(ids(branched)).toEqual(['b', 'o']);
+    expect(branched.nodes.find((n) => n.id === 'o')).toMatchObject({ live: true, overlord: true });
+    const continued = buildTree({ p: entry(), o: entry('p') }, [], overlord);
+    expect(ids(continued)).toEqual(['o', 'p']);
+    expect(ids(buildTree({ o: entry(), b: entry('o') }, [], { ...overlord, gone: true }))).toEqual(
+      [],
+    );
   });
 });

@@ -309,18 +309,20 @@ describe('renderer', () => {
       ]),
     );
     const a = card('a') as HTMLElement;
-    expect(a.querySelector('.ticket')?.textContent).toContain('in-review');
-    expect(a.querySelector('.ticket')?.textContent).toContain('next: deploy');
-    expect(a.querySelector('.ticket-updated')?.className).toContain('amber');
-    expect(a.querySelector('.repo-facts')).toBeNull();
+    // AC18: ticket, knowledge and docs live in Info, so every card body is one line high.
+    for (const cls of ['.ticket', '.knowledge', '.docs-updated', '.repo-facts'])
+      expect(a.querySelector(cls)).toBeNull();
     const aInfo = await info('a');
+    expect(aInfo.querySelector('.ticket')?.textContent).toContain('in-review');
+    expect(aInfo.querySelector('.ticket')?.textContent).toContain('next: deploy');
+    expect(aInfo.querySelector('.ticket-updated')?.className).toContain('amber');
     expect(aInfo.querySelector('.verified')?.textContent).toBe('verified 5m ago');
     expect(aInfo.querySelector('.uncommitted')?.textContent).toBe('3 uncommitted');
     expect(aInfo.querySelector('.unpushed')?.textContent).toBe('2 unpushed');
-    expect(a.querySelector('.knowledge')?.textContent).toBe('knowledge 4m ago');
-    expect(a.querySelector('.docs-updated')?.textContent).toBe('docs 12m ago');
-    expect(card('b')?.querySelector('.docs')).toBeNull();
+    expect(aInfo.querySelector('.knowledge')?.textContent).toBe('knowledge 4m ago');
+    expect(aInfo.querySelector('.docs-updated')?.textContent).toBe('docs 12m ago');
     const bInfo = await info('b');
+    expect(bInfo.querySelector('.docs')).toBeNull();
     expect(bInfo.querySelector('.verified')?.textContent).toBe('not verified');
     expect(bInfo.querySelector('.uncommitted')).toBeNull();
     expect((await info('c')).querySelector('.repo-facts')).toBeNull();
@@ -697,34 +699,93 @@ describe('renderer', () => {
     const rows = () =>
       [...document.querySelectorAll<HTMLElement>('.saved-row')].map((row) => row.dataset.saved);
 
-    it('AC11: Tree tab draws live and closed nodes; click focuses live, Resume reopens closed', async () => {
+    const treePush = () =>
+      board([row('c', { resume: 'cortex --resume c' })], {
+        tree: {
+          nodes: [
+            { id: 'p', label: 'Parent', agent: 'cortex', live: false, owners: ['c'] },
+            { id: 'c', label: 'Child', agent: 'cortex', live: true },
+          ],
+          edges: [{ id: 'p>c', source: 'p', target: 'c', kind: 'branch' }],
+        },
+      });
+    // React Flow hides unmeasured nodes in jsdom, so these query the DOM rather than roles.
+    const node = (id: string) => document.querySelector(`[data-node="${id}"]`) as HTMLElement;
+    const button = (scope: HTMLElement, label: string) =>
+      scope.querySelector(`button[aria-label="${label}"]`) as HTMLElement;
+
+    it('AC11: Tree tab shows the full session card for live nodes, Resume for closed ones', async () => {
+      localStorage.setItem('nexus.tree.shown', '["c"]');
       const { api, send } = await setup();
+      await send(treePush());
+      fireEvent.click(tab('Tree'));
+      expect(grid()).toBeNull();
+      expect(node('p').dataset.live).toBe('false');
+      expect(node('c').querySelector('.session-card')).not.toBeNull();
+      fireEvent.click(node('p').querySelector('button') as HTMLElement);
+      await settle();
+      expect(api.openSession).toHaveBeenCalledWith('p');
+      expect(api.focusSession).not.toHaveBeenCalled();
+      fireEvent.click(node('c').querySelector('.session-card') as HTMLElement);
+      await settle();
+      expect(api.focusSession).toHaveBeenCalledWith('c');
+    });
+
+    it('AC15: Branch and Copy resume on a tree card call the same actions as the Sessions tab', async () => {
+      localStorage.setItem('nexus.tree.shown', '["c"]');
+      const { api, send } = await setup();
+      await send(treePush());
+      fireEvent.click(tab('Tree'));
+      const card = node('c');
+      expect((card.closest('.react-flow__node') as HTMLElement).style.pointerEvents).toBe('all');
+      fireEvent.click(button(card, 'Branch'));
+      await settle();
+      expect(api.branchSession).toHaveBeenCalledWith('c');
+      fireEvent.click(button(card, 'Copy resume'));
+      await settle();
+      expect(api.copyResume).toHaveBeenCalledWith('c');
+      expect(api.focusSession).not.toHaveBeenCalled();
+    });
+
+    it('AC16: inactive family starts hidden; a card shows and hides it, and the choice survives a restart', async () => {
+      localStorage.removeItem('nexus.tree.shown');
+      const { send } = await setup();
+      await send(treePush());
+      fireEvent.click(tab('Tree'));
+      expect(node('p')).toBeNull();
+      fireEvent.click(button(node('c'), 'Show inactive'));
+      expect(node('p')).not.toBeNull();
+      expect(JSON.parse(localStorage.getItem('nexus.tree.shown') ?? '[]')).toEqual(['c']);
+      fireEvent.click(button(node('c'), 'Hide inactive'));
+      expect(node('p')).toBeNull();
+      expect(localStorage.getItem('nexus.tree.shown')).toBe('[]');
+    });
+
+    it('AC19: a linked Overlord shows on the tree as its full card with an Overlord tag', async () => {
+      const { send } = await setup();
       await send(
-        board([row('c')], {
+        board([row('b')], {
+          overlord: row('o'),
           tree: {
             nodes: [
-              { id: 'p', label: 'Parent', agent: 'cortex', live: false },
-              { id: 'c', label: 'Child', agent: 'cortex', live: true },
+              { id: 'o', label: 'Overlord', agent: 'cortex', live: true, overlord: true },
+              { id: 'b', label: 'B', agent: 'cortex', live: true },
             ],
-            edges: [{ id: 'p>c', source: 'p', target: 'c', kind: 'branch' }],
+            edges: [{ id: 'o>b', source: 'o', target: 'b', kind: 'branch' }],
           },
         }),
       );
       fireEvent.click(tab('Tree'));
-      expect(grid()).toBeNull();
-      const closed = document.querySelector('[data-node="p"]') as HTMLElement;
-      const live = document.querySelector('[data-node="c"]') as HTMLElement;
-      expect(closed.dataset.live).toBe('false');
-      expect(live.dataset.live).toBe('true');
-      // React Flow hides unmeasured nodes in jsdom, so query the DOM rather than roles.
-      expect(live.querySelector('button')).toBeNull();
-      fireEvent.click(closed.querySelector('button') as HTMLElement);
-      await settle();
-      expect(api.openSession).toHaveBeenCalledWith('p');
-      expect(api.focusSession).not.toHaveBeenCalled();
-      fireEvent.click(live);
-      await settle();
-      expect(api.focusSession).toHaveBeenCalledWith('c');
+      expect(node('o').querySelector('.session-card')).not.toBeNull();
+      expect(node('o').querySelector('.overlord-tag')?.textContent).toBe('Overlord');
+      expect(node('b').querySelector('.overlord-tag')).toBeNull();
+    });
+
+    it('AC17: tree cards clamp the title to one line', async () => {
+      const { send } = await setup();
+      await send(treePush());
+      fireEvent.click(tab('Tree'));
+      expect(node('c').querySelector('.title')?.closest('[class*="line-clamp-1"]')).not.toBeNull();
     });
 
     it('Save on a card keeps it, and the Saved sessions tab lists it with its title', async () => {
@@ -833,7 +894,8 @@ describe('renderer', () => {
     await send(board([row('a', { source: 'process', guess: true })]));
     expect(card('a')?.dataset.tone).toBe('unknown');
     expect(card('a')?.querySelector('.state-badge')?.textContent).toBe('Running');
-    expect(card('a')?.querySelector('.guess')).not.toBeNull();
+    expect(card('a')?.querySelector('.guess')).toBeNull();
+    expect((await info('a')).querySelector('.guess')).not.toBeNull();
   });
 
   it('shows every session by default, needs-you first', async () => {

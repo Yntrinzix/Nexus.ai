@@ -2,6 +2,7 @@ import { ArrowDownUp, Pin, Plus, Radar, ScanEye, Search, ShieldAlert, X } from '
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BriefPush } from '../core/brief';
 import type { SavedSession } from '../core/saved';
+import type { TreeGraph } from '../core/tree';
 import type { NexusApi } from '../preload';
 import type {
   BranchReply,
@@ -14,6 +15,7 @@ import type {
   SettingKey,
   SettingsView,
 } from '../shared/ipc';
+import { isSessionId } from '../shared/ipc';
 import {
   type Bucket,
   bannerFor,
@@ -177,7 +179,18 @@ const TABS: { key: Tab; label: string }[] = [
   { key: 'tree', label: 'Tree' },
 ];
 
-const EMPTY_TREE = { nodes: [], edges: [] };
+const EMPTY_TREE: TreeGraph = { nodes: [], edges: [] };
+
+const TREE_SHOWN_KEY = 'nexus.tree.shown';
+/** Cards showing their closed family on the Tree tab (hidden by default); survives restarts. */
+const loadTreeShown = (): ReadonlySet<string> => {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(TREE_SHOWN_KEY) ?? '[]');
+    return new Set(Array.isArray(raw) ? raw.filter(isSessionId) : []);
+  } catch {
+    return new Set();
+  }
+};
 
 const TREE_TOAST: Partial<Record<ParentReply, string>> = {
   reopened: 'Session reopened in a new terminal',
@@ -312,6 +325,33 @@ export function App({ api }: { api: NexusApi }) {
     const message = PARENT_TOAST[await api.openParent(id)];
     if (message) show(message);
   };
+
+  const treeModels = useMemo(
+    () =>
+      new Map(
+        [
+          ...(state.latest?.rows ?? []),
+          ...(state.latest?.overlord ? [state.latest.overlord] : []),
+        ].map((row) => [row.id, rowModel(row, state.notFoundIds)]),
+      ),
+    [state.latest?.rows, state.latest?.overlord, state.notFoundIds],
+  );
+  const [treeShown, setTreeShown] = useState<ReadonlySet<string>>(loadTreeShown);
+  const treeGraph = state.latest?.tree ?? EMPTY_TREE;
+  const treeHidden = useMemo(
+    () => new Set(treeGraph.nodes.filter((n) => n.live && !treeShown.has(n.id)).map((n) => n.id)),
+    [treeGraph, treeShown],
+  );
+  const toggleTreeShown = useCallback((id: string) => {
+    setTreeShown((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      try {
+        localStorage.setItem(TREE_SHOWN_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const openFromTree = async (id: string) => {
     const message = TREE_TOAST[await api.openSession(id)];
@@ -449,16 +489,22 @@ export function App({ api }: { api: NexusApi }) {
 
           {tab === 'tree' ? (
             <TreeView
-              graph={state.latest?.tree ?? EMPTY_TREE}
-              tones={
-                new Map(
-                  (state.latest?.rows ?? []).map((row) => [
-                    row.id,
-                    rowModel(row, state.notFoundIds).tone,
-                  ]),
-                )
-              }
-              onFocus={(id) => void focus(id)}
+              graph={treeGraph}
+              models={treeModels}
+              handlers={{
+                onFocus: (id) => void focus(id),
+                onDismiss: (id) => void dismiss(id),
+                onCopyResume: (id) => void copyResume(id),
+                onSave: (id) => void saveSession(id),
+                onContinue: (id) => void continueSession(id),
+                onOpenParent: (id) => void openParent(id),
+                onRename: (id, title) => void api.renameSession(id, title),
+                onBranch: (id) => void branchSession(id),
+                onListDocs: api.listDocs,
+                onOpenDoc: (id, path) => void openDoc(id, path),
+              }}
+              hidden={treeHidden}
+              onToggleInactive={toggleTreeShown}
               onOpen={(id) => void openFromTree(id)}
             />
           ) : tab === 'saved' ? (

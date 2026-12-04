@@ -86,11 +86,13 @@
         <h2 class="font-heading text-base font-semibold text-foreground">Cards</h2>
         <ul class="list-disc space-y-1 pl-5">
           <li>
-            Each card shows the agent, its state, the session's topic, what it is waiting for, the
-            ticket, the repo (hover it for the full folder), the branch and how long ago it changed.
+            Every card is the same height. It shows the agent, its state, the session's topic, and
+            one status line: what it is waiting for (or <b>Tab not found</b>) and how long ago it
+            changed.
           </li>
           <li>
-            Extra lines appear when there is something to say:
+            <b>Info</b> holds the rest: the repo (hover it for the full folder), the branch, parent
+            session, context, and these when there is something to say:
             <ul class="mt-1 list-[circle] space-y-1 pl-5">
               <li>
                 <b>Ticket</b> (when the branch names one): its <code class="font-mono text-xs">progress.md</code>
@@ -98,7 +100,7 @@
                 over 14 days. This is the ticket's record, shared by every session on it.
               </li>
               <li>
-                <b>Repo</b> (under Info): <b>verified Xm ago</b> when <code class="font-mono text-xs">verify</code> passed
+                <b>Repo</b>: <b>verified Xm ago</b> when <code class="font-mono text-xs">verify</code> passed
                 for the exact current commit and changes, else <b>not verified</b>; plus how many files
                 are <b>uncommitted</b> and commits <b>unpushed</b>. Shared by every session in that checkout.
                 Checked every 30 seconds.
@@ -111,6 +113,7 @@
                 that was only read never counts. Hidden until the session saves something; Running
                 sessions can't show it.
               </li>
+              <li><b>Best guess</b>, for process-only sessions matched by folder (see Older sessions).</li>
             </ul>
           </li>
           <li>
@@ -267,6 +270,28 @@
             A Cortex session matched by its folder and start time is marked <b>best guess</b>: its
             title may belong to another conversation in the same folder.
           </li>
+        </ul>
+      </section>
+
+      <section id="tree" class="flex flex-col gap-2">
+        <h2 class="font-heading text-base font-semibold text-foreground">Tree</h2>
+        <ul class="list-disc space-y-1 pl-5">
+          <li>
+            The <b>Tree</b> tab draws every live session as its full card, with the same buttons as
+            on the board, joined to the sessions it came from. <b>Violet</b> lines are branches,
+            <b>amber</b> lines are handovers.
+          </li>
+          <li>
+            <b>Show inactive</b> on a card adds its closed parents and children, greyed out, each
+            with <b>Resume</b> to reopen it in a new terminal. They start hidden, and each card
+            remembers its choice. A dashed line joins two live cards whose hidden session sits
+            between them.
+          </li>
+          <li>
+            The pinned <b>Overlord</b> appears here, tagged, only once it has been branched or
+            continued.
+          </li>
+          <li>Titles on the tree are one line; hover for the full title.</li>
         </ul>
       </section>
 

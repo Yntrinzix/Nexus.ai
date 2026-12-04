@@ -8,6 +8,8 @@ import {
   Copy,
   CornerLeftUp,
   CornerRightDown,
+  Eye,
+  EyeOff,
   FileDiff,
   FileText,
   FolderGit2,
@@ -36,7 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip
 import { TONE } from './lib/tones';
 import { cn } from './lib/utils';
 
-interface Props {
+export interface SessionCardProps {
   model: RowModel;
   onFocus: (id: string) => void;
   onDismiss: (id: string) => void;
@@ -48,6 +50,8 @@ interface Props {
   onBranch: (id: string) => void;
   onListDocs: (id: string) => Promise<DocLinkGroup[]>;
   onOpenDoc: (id: string, path: string) => void;
+  /** Tree tab only: show or hide this card's closed parents and children. */
+  inactive?: { hidden: boolean; count: number; onToggle: (id: string) => void } | undefined;
 }
 
 // Buttons inside the card must not also trigger the card's own focus action.
@@ -69,7 +73,8 @@ export function SessionCard({
   onBranch,
   onListDocs,
   onOpenDoc,
-}: Props) {
+  inactive,
+}: SessionCardProps) {
   const tone = TONE[model.tone];
   const Icon = tone.icon;
   const label = TONE_LABEL[model.tone];
@@ -157,40 +162,31 @@ export function SessionCard({
         <TitleEditor model={model} onRename={onRename} />
       </CardHeader>
 
-      <CardContent className="space-y-2.5 px-4 text-xs text-muted-foreground">
-        {model.waitingFor && !closed && (
-          <p className={cn('waiting flex items-center gap-1.5', tone.text)}>
-            <Icon className={cn('size-3.5 shrink-0', tone.spin && 'animate-spin')} />
-            <span className="truncate">{model.waitingFor}</span>
-          </p>
-        )}
-        {model.notFound && (
-          <p className="notice flex items-center gap-1.5 text-amber-300">
+      {/* One status line, always there, so every card is the same height; the rest is in Info. */}
+      <CardContent className="flex h-5 items-center gap-2 px-4 text-xs text-muted-foreground">
+        {model.notFound ? (
+          <p className="notice flex min-w-0 items-center gap-1.5 text-amber-300">
             <TriangleAlert className="size-3.5 shrink-0" />
-            {NOT_FOUND_TEXT}
+            <span className="truncate">{NOT_FOUND_TEXT}</span>
           </p>
+        ) : (
+          model.waitingFor &&
+          !closed && (
+            <p className={cn('waiting flex min-w-0 items-center gap-1.5', tone.text)}>
+              <Icon className={cn('size-3.5 shrink-0', tone.spin && 'animate-spin')} />
+              <span className="truncate">{model.waitingFor}</span>
+            </p>
+          )
         )}
         {!model.inState && (
-          <span className="age flex items-center gap-1 tabular-nums">
+          <span className="age ml-auto flex shrink-0 items-center gap-1 tabular-nums">
             <Timer className="size-3.5" />
             {model.age}
           </span>
         )}
-        <TicketLine model={model} />
-        <DocsLine model={model} />
-        {model.guess && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <p className="guess w-fit text-[11px] text-muted-foreground/70 underline decoration-dotted">
-                best guess
-              </p>
-            </TooltipTrigger>
-            <TooltipContent>{GUESS_TEXT}</TooltipContent>
-          </Tooltip>
-        )}
       </CardContent>
 
-      <CardFooter className="mt-auto flex-wrap gap-2 border-t border-border/50 px-4 pt-3 pb-3">
+      <CardFooter className="mt-auto flex-nowrap gap-2 border-t border-border/50 px-4 pt-3 pb-3">
         {model.canFocus && (
           <IconAction
             label="Open terminal"
@@ -243,7 +239,17 @@ export function SessionCard({
           </IconAction>
         )}
         <InfoAction model={model} onOpenParent={onOpenParent} />
-        <span className="ml-auto truncate font-mono text-[10px] text-muted-foreground/60">
+        {inactive && inactive.count > 0 && (
+          <IconAction
+            label={inactive.hidden ? 'Show inactive' : 'Hide inactive'}
+            tip={`${inactive.hidden ? 'Show' : 'Hide'} this session's ${inactive.count} closed parent and child sessions`}
+            className="inactive-toggle"
+            onClick={() => inactive.onToggle(model.id)}
+          >
+            {inactive.hidden ? <Eye /> : <EyeOff />}
+          </IconAction>
+        )}
+        <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-muted-foreground/60">
           {model.id.startsWith('proc-') ? model.id : model.id.slice(0, 8)}
         </span>
       </CardFooter>
@@ -497,7 +503,7 @@ function TitleEditor({
   return (
     <div className="group/title flex items-start gap-1">
       <CardTitle
-        className="title line-clamp-2 min-w-0 flex-1 text-[15px] leading-snug"
+        className="title line-clamp-2 min-h-[2lh] min-w-0 flex-1 text-[15px] leading-snug"
         title={model.title}
       >
         {model.title || <span className="italic text-muted-foreground">Untitled session</span>}
@@ -610,9 +616,16 @@ function InfoAction({
             </span>
           )}
         </div>
+        <TicketLine model={model} />
+        <DocsLine model={model} />
         <LineageLine model={model} onOpenParent={onOpenParent} />
         <RepoLine model={model} />
         <ContextLine model={model} />
+        {model.guess && (
+          <p className="guess text-[11px] text-muted-foreground/70" title={GUESS_TEXT}>
+            best guess: {GUESS_TEXT}
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   );
