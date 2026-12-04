@@ -272,13 +272,21 @@ export const mergeRecords = (
   goneIds: ReadonlySet<string>,
 ): SessionRecord[] => {
   const ids = new Set(hooked.map((record) => record.sessionId));
+  const procs = new Map(discovered.map((record) => [record.sessionId, record]));
+  // A running process for a hooked id proves it's alive, and its tab is where it really runs:
+  // a resumed session's hook can record the tab it was launched from instead.
+  const merged = hooked.map((record) => {
+    const proc = procs.get(record.sessionId);
+    if (!proc) return record;
+    return { ...record, running: true, ...(proc.tty ? { tty: proc.tty } : {}) };
+  });
   const ttys = new Set(
-    hooked
+    merged
       .filter((record) => record.tty !== '' && !goneIds.has(record.sessionId))
       .map((record) => record.tty),
   );
   return [
-    ...hooked,
+    ...merged,
     ...discovered.filter((record) => !ids.has(record.sessionId) && !ttys.has(record.tty)),
   ];
 };

@@ -282,7 +282,7 @@ describe('mergeRecords', () => {
   it('lets the hook record win by id and by tab, and keeps the rest', () => {
     const hooked = [record({ sessionId: ID_B, tty: '/dev/ttys001' })];
     const discovered = [
-      record({ sessionId: ID_B, tty: '/dev/ttys009', source: 'process' }),
+      record({ sessionId: ID_B, tty: '/dev/ttys001', source: 'process' }),
       record({ sessionId: ID_A, tty: '/dev/ttys001', source: 'process' }),
       record({ sessionId: 'proc-cortex-9', tty: '/dev/ttys008', source: 'process' }),
     ];
@@ -296,6 +296,30 @@ describe('mergeRecords', () => {
     const hooked = [record({ sessionId: 'old', tty: '/dev/ttys001' })];
     const discovered = [record({ sessionId: ID_A, tty: '/dev/ttys001', source: 'process' })];
     expect(mergeRecords(hooked, discovered, new Set(['old']))).toHaveLength(2);
+  });
+
+  it('AC20: a hooked session with a running process is marked running and takes its real tab', () => {
+    const hooked = [
+      record({ sessionId: ID_B, tty: '/dev/ttys002' }),
+      record({ sessionId: ID_A, tty: '/dev/ttys004' }),
+    ];
+    const discovered = [record({ sessionId: ID_B, tty: '/dev/ttys003', source: 'process' })];
+    const [b, a] = mergeRecords(hooked, discovered, new Set());
+    expect(b).toMatchObject({ sessionId: ID_B, running: true, tty: '/dev/ttys003' });
+    expect(a?.running).toBeUndefined();
+    expect(a?.tty).toBe('/dev/ttys004');
+  });
+
+  it('AC20: the corrected tab frees the old one for the process actually in it', () => {
+    const hooked = [record({ sessionId: ID_B, tty: '/dev/ttys002' })];
+    const discovered = [
+      record({ sessionId: ID_B, tty: '/dev/ttys003', source: 'process' }),
+      record({ sessionId: 'proc-copilot-7', tty: '/dev/ttys002', source: 'process' }),
+    ];
+    expect(mergeRecords(hooked, discovered, new Set()).map((r) => r.sessionId)).toEqual([
+      ID_B,
+      'proc-copilot-7',
+    ]);
   });
 });
 

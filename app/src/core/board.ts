@@ -95,12 +95,15 @@ const MINUTE_MS = 60_000;
 const ID_PREFIX_LENGTH = 8;
 
 /** Only thinking goes stale (DA3). */
+/** Quiet "thinking" goes stale, unless its process is still running: then it's just long work. */
 export const effectiveState = (
   record: SessionRecord,
   now: number,
   staleMs: number,
 ): EffectiveState =>
-  record.state === 'thinking' && now - record.updated >= staleMs ? 'stale' : record.state;
+  record.state === 'thinking' && !record.running && now - record.updated >= staleMs
+    ? 'stale'
+    : record.state;
 
 const displayState = (record: SessionRecord, now: number, settings: BoardSettings) =>
   settings.goneIds.has(record.sessionId) ? 'stale' : effectiveState(record, now, settings.staleMs);

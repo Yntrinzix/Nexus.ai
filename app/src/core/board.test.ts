@@ -73,6 +73,13 @@ describe('staleness (AC9)', () => {
     expect(at(STALE - 1)).toBe('thinking');
   });
 
+  // Risk: a live terminal shows as closed because its hook went quiet (MCS27-122, 2026-12-04).
+  it('AC20: quiet thinking with its process still running never goes stale', () => {
+    const quiet = { state: 'thinking' as const, updated: NOW - 3 * HOUR };
+    expect(effectiveState(rec('a', { ...quiet, running: true }), NOW, STALE)).toBe('thinking');
+    expect(effectiveState(rec('a', quiet), NOW, STALE)).toBe('stale');
+  });
+
   // Risk: finished/errored work disappears into "stale" and the user never acts on it.
   it.each(['done', 'error', 'idle'] as const)('AC9: %s 2 days old never goes stale', (state) => {
     expect(effectiveState(rec('a', { state, updated: NOW - 48 * HOUR }), NOW, STALE)).toBe(state);
