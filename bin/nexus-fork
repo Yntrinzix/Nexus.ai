@@ -4,6 +4,7 @@
   nexus-fork branch [N]   open N new terminals (1-5, default 1), each a lazy-recall branch of this session
   nexus-fork handover     write the handover now, then open one terminal that continues this session
   --dry-run               print the commands instead of opening terminals
+  --cwd <dir>             open the new terminal(s) in <dir> (e.g. a worktree) instead of this session's folder
 
 Sharing between sessions (notes are capped, delivered once on the receiver's next prompt):
   nexus-fork report "<summary>"          send a summary to the parent this branch came from
@@ -320,6 +321,15 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     dry = "--dry-run" in args
     args = [a for a in args if a != "--dry-run"]
+    cwd = None
+    if "--cwd" in args:
+        i = args.index("--cwd")
+        cwd = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        if not cwd or not os.path.isdir(os.path.expanduser(cwd)):
+            print("nexus-fork: --cwd needs an existing folder", file=sys.stderr)
+            return 2
+        cwd = os.path.abspath(os.path.expanduser(cwd))
     if args and args[0] in SHARE:
         record = find_session()
         if not record or not SESSION_ID.match(str(record.get("sessionId") or "")):
@@ -343,6 +353,8 @@ def main(argv=None):
     if not record:
         print("nexus-fork: can't tell which session this is (no Nexus record for it). Is the Nexus hook installed?", file=sys.stderr)
         return 1
+    if cwd:
+        record = dict(record, cwd=cwd)
     commands = plan(action, count, record, now_iso())
     if not commands:
         print("nexus-fork: this session's record can't be launched safely (agent, folder or id invalid)", file=sys.stderr)

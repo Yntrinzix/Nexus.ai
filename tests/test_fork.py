@@ -158,6 +158,16 @@ class Cli(unittest.TestCase):
         self.assertEqual(len(out.strip().splitlines()), 2)
         opener.assert_not_called()
 
+    def test_cwd_opens_branch_in_another_folder_and_rejects_missing(self):
+        with Home([record()]), mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}), \
+                mock.patch.object(fork, "open_terminal") as opener, tempfile.TemporaryDirectory() as other:
+            code, out, _ = run(["branch", "--cwd", other, "--dry-run"])
+            self.assertEqual(code, 0)
+            self.assertTrue(out.startswith("cd %s && " % fork.shell_quote(os.path.abspath(other))))
+            self.assertEqual(run(["branch", "--cwd", "/no/such/dir"])[0], 2)
+            self.assertEqual(run(["branch", "--cwd"])[0], 2)
+        opener.assert_not_called()
+
     def test_handover_written_before_terminal_opens(self):
         order = []
         with Home([record()]), mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}), \
