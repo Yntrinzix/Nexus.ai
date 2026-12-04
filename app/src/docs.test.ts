@@ -221,4 +221,40 @@ describe('backfill from the session log', () => {
       false,
     );
   });
+
+  it('AC-C6: lists docs written by live linked sessions only, never unlinked or closed ones', async () => {
+    const ME = '11111111-1111-1111-1111-111111111111';
+    const Y = '22222222-2222-2222-2222-222222222222';
+    const GONE = '33333333-3333-3333-3333-333333333333';
+    const Z = '44444444-4444-4444-4444-444444444444';
+    const session = (id: string, title: string, path: string) =>
+      JSON.stringify({
+        sessionId: id,
+        state: 'thinking',
+        title,
+        docs: [
+          { path, kind: 'wrote', at: 1 },
+          { path: `${path}.read.md`, kind: 'read', at: 2 },
+        ],
+      });
+    const nexus: Record<string, string> = {
+      '/n/links.json': JSON.stringify({ [ME]: [Y, GONE, '../etc'], [Z]: [] }),
+      [`/n/sessions/${Y}.json`]: session(Y, 'Sibling', '/h/.ai/Knowledge/theirs.md'),
+      [`/n/sessions/${Z}.json`]: session(Z, 'Unlinked', '/h/.ai/Knowledge/z.md'),
+    };
+    const base = probes([]);
+    const p = { ...base, readText: async (path: string) => nexus[path] ?? base.readText(path) };
+    const docs = createDocs({ home: HOME, nexusHome: '/n', vscode: CODE, probes: p });
+    const groups = await docs.list(record({ sessionId: ME }));
+    const linked = groups.filter((g) => g.title.startsWith('From linked'));
+    expect(linked.map((g) => [g.title, g.items.map((i) => i.path)])).toEqual([
+      ['From linked: Sibling', ['/h/.ai/Knowledge/theirs.md']],
+    ]);
+    expect(await docs.open(ME, '/h/.ai/Knowledge/theirs.md')).toBe('missing');
+    expect(await docs.open(ME, '/h/.ai/Knowledge/z.md')).toBe('not-listed');
+    nexus['/n/links.json'] = 'not json';
+    expect(
+      (await docs.list(record({ sessionId: ME }))).some((g) => g.title.startsWith('From')),
+    ).toBe(false);
+  });
 });

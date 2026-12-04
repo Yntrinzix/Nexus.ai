@@ -22,6 +22,31 @@ describe('docs', () => {
     expect(groupDocs({ touched: [], ticket: [], handover: [], repo: [] })).toEqual([]);
   });
 
+  it('AC-C6: a "From linked" group per linked session, after this session\'s own docs', () => {
+    const groups = groupDocs({
+      touched: [{ path: '/h/.ai/Knowledge/mine.md', kind: 'wrote', at: 5 }],
+      ticket: [],
+      handover: [],
+      linked: [
+        {
+          title: 'Sibling',
+          docs: [
+            { path: '/h/.ai/Knowledge/mine.md', at: 4 },
+            { path: '/h/.ai/Knowledge/theirs.md', at: 3 },
+          ],
+        },
+        { title: 'Empty', docs: [] },
+      ],
+      repo: ['/r/README.md'],
+    });
+    expect(groups.map((g) => [g.title, g.items.map((i) => i.path)])).toEqual([
+      ['Written by this session', ['/h/.ai/Knowledge/mine.md']],
+      ['From linked: Sibling', ['/h/.ai/Knowledge/theirs.md']],
+      ['Changed in the repo (uncommitted)', ['/r/README.md']],
+    ]);
+    expect(docLinks(groups, '/h', 3 + 120_000)[1]?.links[0]?.note).toBe('wrote 2m ago');
+  });
+
   it('reads linked docs from progress.md, expanding ~ and refusing escapes', () => {
     const text =
       '---\nid: X-1\ndocs: [~/.ai/docs/a.md, "/abs/b.md", ~/.ai/../etc/c.md, notes.txt]\n---\nbody';
