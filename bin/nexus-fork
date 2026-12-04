@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import family_merge  # noqa: E402
 import family_store  # noqa: E402
 
 SESSION_ID = family_store.SESSION_ID  # never "." or ".."
@@ -255,7 +256,10 @@ def share(action, args, record):
         if action == "report":
             if len(args) != 1:
                 raise ValueError('usage: nexus-fork report "<summary>"')
-            targets = deliver(resolve("parent", me), me, my_title, args[0], "report", name)
+            text = family_merge.report_text(me, my_title, args[0], record.get("cwd"))
+            targets = deliver(resolve("parent", me), me, my_title, text, "report", name)
+            if targets:
+                family_merge.mark_reported(me)
         elif action == "note":
             if len(args) != 2:
                 raise ValueError('usage: nexus-fork note <who> "<text>"')
