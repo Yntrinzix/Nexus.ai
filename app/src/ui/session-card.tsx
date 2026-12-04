@@ -1,5 +1,6 @@
 import {
   ArrowUpFromLine,
+  BookmarkPlus,
   BookOpen,
   Bot,
   CircleCheck,
@@ -40,6 +41,7 @@ interface Props {
   onFocus: (id: string) => void;
   onDismiss: (id: string) => void;
   onCopyResume: (id: string) => void;
+  onSave: (id: string) => void;
   onContinue: (id: string) => void;
   onOpenParent: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -60,6 +62,7 @@ export function SessionCard({
   onFocus,
   onDismiss,
   onCopyResume,
+  onSave,
   onContinue,
   onOpenParent,
   onRename,
@@ -227,6 +230,16 @@ export function SessionCard({
             onClick={() => onCopyResume(model.id)}
           >
             <Copy />
+          </IconAction>
+        )}
+        {model.resume && (
+          <IconAction
+            label="Save session"
+            tip="Save the resume command to the Saved sessions tab, to reopen this session later"
+            className="save"
+            onClick={() => onSave(model.id)}
+          >
+            <BookmarkPlus />
           </IconAction>
         )}
         <InfoAction model={model} onOpenParent={onOpenParent} />

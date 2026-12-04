@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { BriefPush } from './core/brief';
 import type { DocLinkGroup } from './core/docs';
+import type { SavedSession } from './core/saved';
 import {
   type BoardPush,
   type BranchReply,
@@ -10,10 +11,12 @@ import {
   type DeferReply,
   type FocusReply,
   type OpenDocReply,
+  type OpenSavedReply,
   type OpenUrlReply,
   type OverlordReply,
   type ParentReply,
   type RunBriefReply,
+  type SaveReply,
   type SetProviderReply,
   type SettingKey,
   type SettingsView,
@@ -77,6 +80,12 @@ const api = {
   openAutomationSettings: (): Promise<void> => ipcRenderer.invoke(CH.openAutomation),
   /** Copies the session's resume command; resolves to it, or '' when there is none. */
   copyResume: (id: string): Promise<string> => ipcRenderer.invoke(CH.copyResume, id),
+  /** Keeps the session's resume command on the Saved sessions tab. */
+  saveSession: (id: string): Promise<SaveReply> => ipcRenderer.invoke(CH.saveSession, id),
+  listSaved: (): Promise<SavedSession[]> => ipcRenderer.invoke(CH.listSaved),
+  /** Focuses the saved session's tab, or opens a new terminal resuming it. */
+  openSaved: (id: string): Promise<OpenSavedReply> => ipcRenderer.invoke(CH.openSaved, id),
+  removeSaved: (id: string): Promise<boolean> => ipcRenderer.invoke(CH.removeSaved, id),
 };
 
 contextBridge.exposeInMainWorld('nexus', api);

@@ -185,6 +185,14 @@
             <code class="font-mono text-xs">cortex --resume &lt;id&gt;</code>.
           </li>
           <li>
+            <b>Save session</b> keeps that command, with the session's title and folder, on the
+            <b>Saved sessions</b> tab. It stays after the card is gone: press <b>Open</b> there to jump
+            to its tab if it's still running, or reopen it in a new terminal where it ran, no
+            <code class="font-mono text-xs">/session</code> needed.
+            Saving again refreshes the title. Remove asks first. The list lives in
+            <code class="font-mono text-xs">~/.nexus/saved-sessions.json</code>.
+          </li>
+          <li>
             <b>+ Copilot</b> / <b>+ Cortex</b> (under the filters) open a new terminal:
             Copilot in <code class="font-mono text-xs">~/.copilot</code> with
             <code class="font-mono text-xs">--yolo</code>, Cortex in

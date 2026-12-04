@@ -39,6 +39,7 @@ import { docLinks } from './core/docs';
 import { type SessionFacts, unsavedWarning } from './core/facts';
 import { branchesOf, type Ledger, parseLedger, prune, remember, sameLedger } from './core/lineage';
 import type { SessionRecord } from './core/record';
+import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
 import { createDiscovery } from './discovery';
 import { createDocs } from './docs';
@@ -110,6 +111,7 @@ let discoveredOnce = false;
 let facts: ReadonlyMap<string, SessionFacts> = new Map();
 let ledger: Ledger = {};
 const ledgerFile = () => path.join(config.home, 'lineage.json');
+const savedFile = path.join(config.home, 'saved-sessions.json');
 const sessionDocs = createDocs();
 const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
 let goneIds: ReadonlySet<string> = new Set();
@@ -554,6 +556,9 @@ const handlers = createIpcHandlers({
       ),
       code,
     ),
+  // Read fresh each time, so a save never overwrites edits made while Nexus was open.
+  listSaved: () => readSaved(savedFile),
+  storeSaved: (list) => writeSaved(savedFile, list),
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -625,6 +630,22 @@ const registerIpc = () => {
   });
   ipcMain.handle(CH.copyResume, (event, id: unknown) =>
     trusted(event) ? handlers.copyResume(id) : '',
+  );
+  ipcMain.handle(CH.saveSession, (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const result = handlers.saveSession(id);
+    log('saved.save', { result });
+    return result;
+  });
+  ipcMain.handle(CH.listSaved, (event) => (trusted(event) ? handlers.listSaved() : []));
+  ipcMain.handle(CH.openSaved, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const result = await handlers.openSaved(id);
+    log('saved.open', { result });
+    return result;
+  });
+  ipcMain.handle(CH.removeSaved, (event, id: unknown) =>
+    trusted(event) ? handlers.removeSaved(id) : false,
   );
   ipcMain.handle(CH.openAutomation, async (event) => {
     if (trusted(event)) await shell.openExternal(AUTOMATION_SETTINGS_URL);

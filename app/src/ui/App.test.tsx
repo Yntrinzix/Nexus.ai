@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RowView } from '../core/board';
 import type { BriefPush } from '../core/brief';
 import type { DocLinkGroup } from '../core/docs';
+import type { SavedSession } from '../core/saved';
 import type { NexusApi } from '../preload';
 import type {
   BoardPush,
@@ -16,10 +17,12 @@ import type {
   DeferReply,
   FocusReply,
   OpenDocReply,
+  OpenSavedReply,
   OpenUrlReply,
   OverlordReply,
   ParentReply,
   RunBriefReply,
+  SaveReply,
   SetProviderReply,
   SettingsView,
 } from '../shared/ipc';
@@ -72,6 +75,7 @@ const setup = async () => {
   let focusReply: FocusReply = 'ok';
   let closeReply: CloseReply = 'hidden';
   let overlordReply: OverlordReply = 'opened';
+  let saved: SavedSession[] = [];
   const api = {
     onSessions: vi.fn((cb: (push: BoardPush) => void) => {
       listener = cb;
@@ -119,6 +123,29 @@ const setup = async () => {
     undeferBriefItem: vi.fn(async (_id: string): Promise<DeferReply> => 'saved'),
     openBriefUrl: vi.fn(async (_url: string): Promise<OpenUrlReply> => 'opened'),
     activateOverlord: vi.fn(async (): Promise<OverlordReply> => overlordReply),
+    saveSession: vi.fn(async (id: string): Promise<SaveReply> => {
+      const known = saved.some((entry) => entry.id === id);
+      saved = [
+        {
+          id,
+          title: `title-${id}`,
+          agent: 'copilot',
+          cwd: '/r/nexus',
+          repo: 'nexus',
+          command: `cd '/r/nexus' && copilot --resume='${id}'`,
+          savedAt: '2026-12-04T00:00:00.000Z',
+        },
+        ...saved.filter((entry) => entry.id !== id),
+      ];
+      return known ? 'updated' : 'saved';
+    }),
+    listSaved: vi.fn(async () => saved),
+    openSaved: vi.fn(async (_id: string): Promise<OpenSavedReply> => 'opened'),
+    removeSaved: vi.fn(async (id: string) => {
+      const before = saved.length;
+      saved = saved.filter((entry) => entry.id !== id);
+      return saved.length < before;
+    }),
   } satisfies NexusApi;
   await act(async () => {
     render(<App api={api} />);
@@ -664,6 +691,112 @@ describe('renderer', () => {
     expect(document.querySelector('.toast')?.textContent).toBe('Copied: copilot --resume=a');
   });
 
+  describe('saved sessions', () => {
+    const tab = (name: string) => screen.getByRole('tab', { name: new RegExp(name) });
+    const rows = () =>
+      [...document.querySelectorAll<HTMLElement>('.saved-row')].map((row) => row.dataset.saved);
+
+    it('Save on a card keeps it, and the Saved sessions tab lists it with its title', async () => {
+      const { api, send } = await setup();
+      await send(board([row('a', { resume: 'copilot --resume=a' })]));
+      fireEvent.click(
+        within(card('a') as HTMLElement).getByRole('button', { name: 'Save session' }),
+      );
+      await settle();
+      expect(api.saveSession).toHaveBeenCalledWith('a');
+      expect(api.focusSession).not.toHaveBeenCalled();
+      expect(document.querySelector('.toast')?.textContent).toBe('Saved to Saved sessions');
+
+      fireEvent.click(tab('Saved sessions'));
+      expect(tab('Saved sessions').getAttribute('aria-selected')).toBe('true');
+      expect(grid()).toBeNull();
+      expect(rows()).toEqual(['a']);
+      expect(document.querySelector('.saved-title')?.textContent).toBe('title-a');
+    });
+
+    it('saving twice says so and keeps one entry', async () => {
+      const { send } = await setup();
+      await send(board([row('a', { resume: 'copilot --resume=a' })]));
+      const save = () =>
+        fireEvent.click(
+          within(card('a') as HTMLElement).getByRole('button', { name: 'Save session' }),
+        );
+      save();
+      await settle();
+      save();
+      await settle();
+      expect(document.querySelector('.toast')?.textContent).toBe(
+        'Already saved: title and command updated',
+      );
+      fireEvent.click(tab('Saved sessions'));
+      expect(rows()).toEqual(['a']);
+    });
+
+    it('no Save button on a session without a resume command', async () => {
+      const { send } = await setup();
+      await send(board([row('a', { resume: '' })]));
+      expect(
+        within(card('a') as HTMLElement).queryByRole('button', { name: 'Save session' }),
+      ).toBeNull();
+    });
+
+    it('Open on a saved row reopens it through main', async () => {
+      const { api, send } = await setup();
+      await send(board([row('a', { resume: 'copilot --resume=a' })]));
+      await api.saveSession('a');
+      fireEvent.click(tab('Saved sessions'));
+      await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Open title-a' }));
+      await settle();
+      expect(api.openSaved).toHaveBeenCalledWith('a');
+      expect(document.querySelector('.toast')?.textContent).toBe('Reopened in a new terminal');
+    });
+
+    it('Remove asks first; Cancel keeps it, Confirm removes it', async () => {
+      const { api, send } = await setup();
+      await send(board([row('a', { resume: 'copilot --resume=a' })]));
+      await api.saveSession('a');
+      fireEvent.click(tab('Saved sessions'));
+      await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove title-a' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(api.removeSaved).not.toHaveBeenCalled();
+      expect(rows()).toEqual(['a']);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove title-a' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm remove' }));
+      await settle();
+      expect(api.removeSaved).toHaveBeenCalledWith('a');
+      expect(rows()).toEqual([]);
+      expect(screen.getByText('No saved sessions yet')).toBeTruthy();
+    });
+
+    it('search narrows saved sessions by title or repo', async () => {
+      const { api, send } = await setup();
+      await send(board([]));
+      await api.saveSession('a');
+      await api.saveSession('b');
+      fireEvent.click(tab('Saved sessions'));
+      await settle();
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search saved sessions' }), {
+        target: { value: 'TITLE-B' },
+      });
+      expect(rows()).toEqual(['b']);
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search saved sessions' }), {
+        target: { value: 'zzz' },
+      });
+      expect(screen.getByText('No saved session matches')).toBeTruthy();
+    });
+
+    it('back on Sessions, the board shows again', async () => {
+      const { send } = await setup();
+      await send(board([row('a')]));
+      fireEvent.click(tab('Saved sessions'));
+      fireEvent.click(tab('^Sessions'));
+      expect(ids()).toEqual(['a']);
+    });
+  });
+
   it('shows process-only sessions as Running with a best-guess note', async () => {
     const { send } = await setup();
     await send(board([row('a', { source: 'process', guess: true })]));
@@ -683,7 +816,11 @@ describe('renderer', () => {
     );
     expect(ids()).toEqual(['a', 'b', 'c']);
     expect(document.querySelector('[data-tile]')).toBeNull();
-    expect(screen.queryByRole('tab')).toBeNull();
+    // The only tabs are the two views; states are filter chips, not tabs.
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Sessions',
+      'Saved sessions',
+    ]);
   });
 
   it('filters by any mix of states, with counts, and Show all clears them', async () => {

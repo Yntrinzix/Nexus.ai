@@ -12,6 +12,7 @@ import {
 import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { SessionRecord } from '../core/record';
+import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
 import type { FocusResult, Permission } from '../terminal/adapter';
 import {
   branchCommand,
@@ -28,6 +29,10 @@ export const CH = {
   setSetting: 'settings:set',
   openAutomation: 'automation:open',
   copyResume: 'session:copy-resume',
+  saveSession: 'saved:save',
+  listSaved: 'saved:list',
+  openSaved: 'saved:open',
+  removeSaved: 'saved:remove',
   close: 'session:close',
   continue: 'session:continue',
   openParent: 'session:open-parent',
@@ -108,6 +113,12 @@ export type OpenUrlReply = 'opened' | 'invalid' | 'error';
 /** `focused`: the live Overlord's tab. `opened`: a new Overlord terminal (AC71). */
 /** `pending`: a launch is already under way (its hook hasn't recorded the session yet). */
 export type OverlordReply = 'focused' | 'opened' | 'pending' | 'denied' | 'error';
+
+/** `updated`: it was already saved; its title and command were refreshed. */
+export type SaveReply = 'saved' | 'updated' | 'invalid' | 'error';
+
+/** `focused`: it is still running, so its own tab. `opened`: a new terminal resuming it. */
+export type OpenSavedReply = 'focused' | 'opened' | 'denied' | 'error' | 'invalid';
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
 export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
@@ -216,6 +227,10 @@ export interface IpcDeps {
   claimOverlordLaunch?: () => Promise<string | null>;
   /** The full Overlord launch command for a code; main builds it from its own paths (AC71, AC72). */
   overlordCommand?: (code: string) => string | null;
+  /** The saved-sessions list as main last read or wrote it. */
+  listSaved?: () => SavedSession[];
+  /** Writes the whole list; throws when the write fails. */
+  storeSaved?: (list: SavedSession[]) => void;
 }
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
@@ -235,6 +250,59 @@ export const createIpcHandlers = (deps: IpcDeps) => ({
         : '';
     if (command) deps.copy?.(command);
     return command;
+  },
+  /** Keeps a session's resume command, built by main from its own record, for later. */
+  saveSession: (id: unknown): SaveReply => {
+    const record = isSessionId(id) ? deps.record(id) : undefined;
+    if (!record || record.sessionId.startsWith('proc-') || !deps.listSaved || !deps.storeSaved)
+      return 'invalid';
+    // null for an unknown agent or a session with no folder: nothing that could reopen it.
+    const command = resumeCommandIn(record.agent, record.cwd, record.sessionId);
+    if (!command) return 'invalid';
+    const list = deps.listSaved();
+    const known = list.some((saved) => saved.id === record.sessionId);
+    const entry: SavedSession = {
+      id: record.sessionId,
+      title: cleanTitle(record.title || record.repo) || record.sessionId.slice(0, 8),
+      agent: record.agent,
+      cwd: record.cwd,
+      repo: record.repo,
+      command,
+      savedAt: (deps.now?.() ?? new Date()).toISOString(),
+    };
+    try {
+      deps.storeSaved(upsertSaved(list, entry));
+    } catch {
+      return 'error';
+    }
+    return known ? 'updated' : 'saved';
+  },
+  listSaved: (): SavedSession[] => deps.listSaved?.() ?? [],
+  /** Its tab if it is still running, else a new terminal resuming it where it ran. */
+  openSaved: async (id: unknown): Promise<OpenSavedReply> => {
+    const saved = isSessionId(id) ? deps.listSaved?.().find((entry) => entry.id === id) : undefined;
+    if (!saved) return 'invalid';
+    const live = deps.record(saved.id);
+    if (live?.tty && !deps.isGone?.(live.sessionId)) {
+      const result = await deps.focus(live.tty);
+      if (result === 'ok') return 'focused';
+      if (result === 'denied') return 'denied';
+    }
+    // Rebuilt, never read back: the file could have been edited to hold any shell text.
+    const command = resumeCommandIn(saved.agent, saved.cwd, saved.id);
+    if (!command || !deps.openCommand) return 'invalid';
+    return deps.openCommand(command);
+  },
+  removeSaved: (id: unknown): boolean => {
+    const list = deps.listSaved?.() ?? [];
+    if (!isSessionId(id) || !list.some((saved) => saved.id === id) || !deps.storeSaved)
+      return false;
+    try {
+      deps.storeSaved(removeSaved(list, id));
+      return true;
+    } catch {
+      return false;
+    }
   },
   /**
    * Asks, then closes the session's Terminal tab or just hides the card. A session that is gone

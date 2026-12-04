@@ -1,13 +1,16 @@
 import { ArrowDownUp, Pin, Plus, Radar, ScanEye, Search, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BriefPush } from '../core/brief';
+import type { SavedSession } from '../core/saved';
 import type { NexusApi } from '../preload';
 import type {
   BranchReply,
   CloseReply,
   ContinueReply,
   OpenDocReply,
+  OpenSavedReply,
   ParentReply,
+  SaveReply,
   SettingKey,
   SettingsView,
 } from '../shared/ipc';
@@ -50,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './comp
 import { TONE } from './lib/tones';
 import { cn } from './lib/utils';
 import { OverlordCard } from './overlord-card';
+import { SavedList } from './saved-list';
 import { SessionCard } from './session-card';
 import { Toast, useToast } from './toast';
 
@@ -149,12 +153,36 @@ const CLOSE_TOAST: Partial<Record<CloseReply, string>> = {
   error: "Couldn't close that terminal",
 };
 
+const SAVE_TOAST: Record<SaveReply, string> = {
+  saved: 'Saved to Saved sessions',
+  updated: 'Already saved: title and command updated',
+  invalid: "Can't save: this session's folder or agent is unknown",
+  error: 'Could not save: writing saved-sessions.json failed',
+};
+
+const OPEN_SAVED_TOAST: Record<OpenSavedReply, string> = {
+  focused: 'Still running: switched to its tab',
+  opened: 'Reopened in a new terminal',
+  denied: 'Nexus isn’t allowed to control Terminal',
+  error: 'Couldn’t open that session',
+  invalid: 'That saved session can no longer be reopened',
+};
+
+type Tab = 'sessions' | 'saved';
+
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'sessions', label: 'Sessions' },
+  { key: 'saved', label: 'Saved sessions' },
+];
+
 export function App({ api }: { api: NexusApi }) {
   const [state, dispatch] = useReducer(reducer, initialBoard);
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [brief, setBrief] = useState<BriefPush | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<Tab>('sessions');
+  const [saved, setSaved] = useState<SavedSession[]>([]);
   const { toast, show } = useToast();
   const grid = useRef<HTMLElement>(null);
   const pendingFocus = useRef<string | null | undefined>(undefined);
@@ -163,6 +191,10 @@ export function App({ api }: { api: NexusApi }) {
     (next: (s: BoardState) => BoardState) => dispatch({ type: 'state', next }),
     [],
   );
+
+  useEffect(() => {
+    void api.listSaved().then(setSaved);
+  }, [api]);
 
   useEffect(() => {
     void api.getSettings().then(setSettings);
@@ -274,6 +306,32 @@ export function App({ api }: { api: NexusApi }) {
     show(command ? `Copied: ${command}` : 'No resume command for this session');
   };
 
+  const saveSession = async (id: string) => {
+    try {
+      show(SAVE_TOAST[await api.saveSession(id)]);
+      setSaved(await api.listSaved());
+    } catch {
+      show(SAVE_TOAST.error);
+    }
+  };
+
+  const openSaved = async (id: string) => {
+    try {
+      show(OPEN_SAVED_TOAST[await api.openSaved(id)]);
+    } catch {
+      show(OPEN_SAVED_TOAST.error);
+    }
+  };
+
+  const removeSaved = async (id: string) => {
+    try {
+      show((await api.removeSaved(id)) ? 'Removed from Saved sessions' : 'Could not remove it');
+      setSaved(await api.listSaved());
+    } catch {
+      show('Could not remove it');
+    }
+  };
+
   const toggle = (key: SettingKey, value: boolean) => {
     setSettings((current) => (current ? { ...current, [key]: value } : current));
     void api.setSetting(key, value);
@@ -341,171 +399,217 @@ export function App({ api }: { api: NexusApi }) {
             </div>
           )}
 
-          <BriefCard
-            push={brief}
-            onRunNow={api.runBrief}
-            onSetProvider={api.setBriefProvider}
-            onDefer={api.deferBriefItem}
-            onUndefer={api.undeferBriefItem}
-            onOpenUrl={api.openBriefUrl}
-          />
-
-          <OverlordCard
-            row={state.latest?.overlord ?? null}
-            onFocus={(id) => void focus(id)}
-            onActivate={api.activateOverlord}
-          />
-
-          <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-56 flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="search"
-                  aria-label="Search sessions"
-                  placeholder="Search title, repo, branch, ticket…"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => event.key === 'Escape' && setQuery('')}
-                  className="h-8 w-full rounded-lg border border-input bg-card/60 pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
-                />
-                {query && (
-                  <button
-                    type="button"
-                    aria-label="Clear search"
-                    onClick={() => setQuery('')}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="size-4" />
-                  </button>
+          <div
+            role="tablist"
+            aria-label="Views"
+            className="tabs flex gap-1 border-b border-border/60"
+          >
+            {TABS.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                data-tab={key}
+                onClick={() => {
+                  setTab(key);
+                  if (key === 'saved') void api.listSaved().then(setSaved);
+                }}
+                className={cn(
+                  '-mb-px flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-sm transition-colors',
+                  tab === key
+                    ? 'border-primary text-foreground'
+                    : 'border-transparent text-muted-foreground hover:text-foreground',
                 )}
-              </div>
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <ArrowDownUp className="size-4" />
-                <span className="sr-only">Sort</span>
-                <select
-                  aria-label="Sort"
-                  value={prefs.sort}
-                  onChange={(event) =>
-                    isSortKey(event.target.value) &&
-                    savePrefs({ ...prefs, sort: event.target.value })
-                  }
-                  className="h-8 rounded-lg border border-input bg-card/60 px-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  {SORTS.map(({ key, label }) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <ToggleGroup
-                type="multiple"
-                variant="outline"
-                size="sm"
-                aria-label="Filter by state"
-                value={prefs.filters}
-                onValueChange={(next) => savePrefs({ ...prefs, filters: next.filter(isBucket) })}
-                className="flex-wrap"
               >
-                {FILTERS.map(({ bucket, label }) => {
-                  const tone = TONE[CHIP_TONE[bucket]];
-                  return (
-                    <ToggleGroupItem
-                      key={bucket}
-                      value={bucket}
-                      data-filter={bucket}
-                      aria-label={`${label} (${counts[bucket]})`}
-                      className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-foreground"
+                {label}
+                {key === 'saved' && saved.length > 0 && (
+                  <span className="tabular-nums text-xs text-muted-foreground">{saved.length}</span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'saved' ? (
+            <SavedList
+              items={saved}
+              onOpen={(id) => void openSaved(id)}
+              onRemove={(id) => void removeSaved(id)}
+            />
+          ) : (
+            <>
+              <BriefCard
+                push={brief}
+                onRunNow={api.runBrief}
+                onSetProvider={api.setBriefProvider}
+                onDefer={api.deferBriefItem}
+                onUndefer={api.undeferBriefItem}
+                onOpenUrl={api.openBriefUrl}
+              />
+
+              <OverlordCard
+                row={state.latest?.overlord ?? null}
+                onFocus={(id) => void focus(id)}
+                onActivate={api.activateOverlord}
+              />
+
+              <section aria-label="Search, filter and sort" className="toolbar flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-56 flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      type="search"
+                      aria-label="Search sessions"
+                      placeholder="Search title, repo, branch, ticket…"
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      onKeyDown={(event) => event.key === 'Escape' && setQuery('')}
+                      className="h-8 w-full rounded-lg border border-input bg-card/60 pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => setQuery('')}
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-4" />
+                      </button>
+                    )}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <ArrowDownUp className="size-4" />
+                    <span className="sr-only">Sort</span>
+                    <select
+                      aria-label="Sort"
+                      value={prefs.sort}
+                      onChange={(event) =>
+                        isSortKey(event.target.value) &&
+                        savePrefs({ ...prefs, sort: event.target.value })
+                      }
+                      className="h-8 rounded-lg border border-input bg-card/60 px-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
-                      <span className={cn('inline-flex size-2 rounded-full', tone.dot)} />
-                      {label}
-                      <span className="tabular-nums text-muted-foreground">{counts[bucket]}</span>
-                    </ToggleGroupItem>
-                  );
-                })}
-              </ToggleGroup>
-              {narrowed && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 text-xs text-muted-foreground"
-                  onClick={() => {
-                    setQuery('');
-                    savePrefs({ ...prefs, filters: [] });
-                  }}
-                >
-                  Show all
-                </Button>
-              )}
-              <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-                {loaded ? `${visible.length} of ${models.length}` : ''}
-              </span>
-            </div>
-            <div className="new-session flex flex-wrap items-center gap-2">
-              {NEW_SESSIONS.map(({ agent, label, tip }) => (
-                <Tooltip key={agent}>
-                  <TooltipTrigger asChild>
+                      {SORTS.map(({ key, label }) => (
+                        <option key={key} value={key}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ToggleGroup
+                    type="multiple"
+                    variant="outline"
+                    size="sm"
+                    aria-label="Filter by state"
+                    value={prefs.filters}
+                    onValueChange={(next) =>
+                      savePrefs({ ...prefs, filters: next.filter(isBucket) })
+                    }
+                    className="flex-wrap"
+                  >
+                    {FILTERS.map(({ bucket, label }) => {
+                      const tone = TONE[CHIP_TONE[bucket]];
+                      return (
+                        <ToggleGroupItem
+                          key={bucket}
+                          value={bucket}
+                          data-filter={bucket}
+                          aria-label={`${label} (${counts[bucket]})`}
+                          className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-foreground"
+                        >
+                          <span className={cn('inline-flex size-2 rounded-full', tone.dot)} />
+                          {label}
+                          <span className="tabular-nums text-muted-foreground">
+                            {counts[bucket]}
+                          </span>
+                        </ToggleGroupItem>
+                      );
+                    })}
+                  </ToggleGroup>
+                  {narrowed && (
                     <Button
                       size="sm"
-                      variant="outline"
-                      className="h-7 gap-1 text-xs"
-                      onClick={() => void newSession(agent)}
+                      variant="ghost"
+                      className="h-7 text-xs text-muted-foreground"
+                      onClick={() => {
+                        setQuery('');
+                        savePrefs({ ...prefs, filters: [] });
+                      }}
                     >
-                      <Plus className="size-3.5" />
-                      {label}
+                      Show all
                     </Button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-64">{tip}</TooltipContent>
-                </Tooltip>
-              ))}
-            </div>
-          </section>
+                  )}
+                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                    {loaded ? `${visible.length} of ${models.length}` : ''}
+                  </span>
+                </div>
+                <div className="new-session flex flex-wrap items-center gap-2">
+                  {NEW_SESSIONS.map(({ agent, label, tip }) => (
+                    <Tooltip key={agent}>
+                      <TooltipTrigger asChild>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 gap-1 text-xs"
+                          onClick={() => void newSession(agent)}
+                        >
+                          <Plus className="size-3.5" />
+                          {label}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-64">{tip}</TooltipContent>
+                    </Tooltip>
+                  ))}
+                </div>
+              </section>
 
-          {!loaded ? (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-40 rounded-xl" />
-              ))}
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="empty flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/60 py-14 text-center">
-              <p className="text-sm font-medium">
-                {models.length === 0 ? EMPTY_TEXT : NO_MATCH_TEXT}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {models.length === 0
-                  ? 'Running Copilot and Cortex terminals appear here, including ones started before Nexus.'
-                  : 'Clear the search or filters to see every session.'}
-              </p>
-            </div>
-          ) : (
-            <section
-              ref={grid}
-              tabIndex={-1}
-              aria-label="Agent sessions"
-              className="cards grid gap-4 outline-none md:grid-cols-2 xl:grid-cols-3"
-              onMouseEnter={() => update((s) => setHover(s, true))}
-              onMouseLeave={() => update((s) => setHover(s, false))}
-            >
-              {visible.map((model) => (
-                <SessionCard
-                  key={model.id}
-                  model={model}
-                  onFocus={(id) => void focus(id)}
-                  onDismiss={(id) => void dismiss(id)}
-                  onCopyResume={(id) => void copyResume(id)}
-                  onContinue={(id) => void continueSession(id)}
-                  onOpenParent={(id) => void openParent(id)}
-                  onRename={(id, title) => void api.renameSession(id, title)}
-                  onBranch={(id) => void branchSession(id)}
-                  onListDocs={api.listDocs}
-                  onOpenDoc={(id, path) => void openDoc(id, path)}
-                />
-              ))}
-            </section>
+              {!loaded ? (
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {[0, 1, 2].map((i) => (
+                    <Skeleton key={i} className="h-40 rounded-xl" />
+                  ))}
+                </div>
+              ) : visible.length === 0 ? (
+                <div className="empty flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/60 py-14 text-center">
+                  <p className="text-sm font-medium">
+                    {models.length === 0 ? EMPTY_TEXT : NO_MATCH_TEXT}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {models.length === 0
+                      ? 'Running Copilot and Cortex terminals appear here, including ones started before Nexus.'
+                      : 'Clear the search or filters to see every session.'}
+                  </p>
+                </div>
+              ) : (
+                <section
+                  ref={grid}
+                  tabIndex={-1}
+                  aria-label="Agent sessions"
+                  className="cards grid gap-4 outline-none md:grid-cols-2 xl:grid-cols-3"
+                  onMouseEnter={() => update((s) => setHover(s, true))}
+                  onMouseLeave={() => update((s) => setHover(s, false))}
+                >
+                  {visible.map((model) => (
+                    <SessionCard
+                      key={model.id}
+                      model={model}
+                      onFocus={(id) => void focus(id)}
+                      onDismiss={(id) => void dismiss(id)}
+                      onCopyResume={(id) => void copyResume(id)}
+                      onSave={(id) => void saveSession(id)}
+                      onContinue={(id) => void continueSession(id)}
+                      onOpenParent={(id) => void openParent(id)}
+                      onRename={(id, title) => void api.renameSession(id, title)}
+                      onBranch={(id) => void branchSession(id)}
+                      onListDocs={api.listDocs}
+                      onOpenDoc={(id, path) => void openDoc(id, path)}
+                    />
+                  ))}
+                </section>
+              )}
+            </>
           )}
         </div>
       </div>
