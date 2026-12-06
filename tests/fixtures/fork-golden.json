@@ -1,0 +1,32 @@
+[
+  {
+    "agent": "cortex",
+    "cwd": "/Users/me/Projects/nexus",
+    "id": "c1a0f77c-3d41-420e-8dfa-ee39197d8efc",
+    "title": "Nexus Enhancement",
+    "at": "2026-12-04T04:34:28.675Z",
+    "name": "Nexus Enhancement (branch 2)",
+    "branch": "cd '/Users/me/Projects/nexus' && NEXUS_PREVIOUS_SESSION='c1a0f77c-3d41-420e-8dfa-ee39197d8efc' NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE='Nexus Enhancement (branch 2)' cortex 'You are a branch of Cortex session c1a0f77c-3d41-420e-8dfa-ee39197d8efc (\"Nexus Enhancement\"), made at 2026-12-04T04:34:28.675Z. Its history is NOT loaded, to save tokens. Use lazy recall: (1) Now run `python3 ~/.nexus/bin/recall.py index cortex c1a0f77c-3d41-420e-8dfa-ee39197d8efc --before 2026-12-04T04:34:28.675Z` (my messages from it, one line each) and keep it as your topic index. (2) Before answering anything that may touch work from that session, or when I write \"from parent:\", run `python3 ~/.nexus/bin/recall.py search cortex c1a0f77c-3d41-420e-8dfa-ee39197d8efc \"<keywords>\" --before 2026-12-04T04:34:28.675Z`. If nothing matches, try other words. (3) Use only what it returns, say where it came from (e.g. \"from the parent, #154\"), and if nothing relevant turns up, say so instead of guessing. (4) Never load the whole parent transcript. Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.'",
+    "continue": "cd '/Users/me/Projects/nexus' && NEXUS_PREVIOUS_SESSION='c1a0f77c-3d41-420e-8dfa-ee39197d8efc' NEXUS_SESSION_TITLE='Nexus Enhancement (cont.)' cortex 'Continuing from Cortex session c1a0f77c-3d41-420e-8dfa-ee39197d8efc (\"Nexus Enhancement\"), whose context was getting long. The session-start hook points you at the handover for this branch when there is one: read it first. For more detail, run: cortex conversations transcript --output=json c1a0f77c-3d41-420e-8dfa-ee39197d8efc Then summarise where things stand in a few lines and ask me what is next.'"
+  },
+  {
+    "agent": "copilot",
+    "cwd": "/Users/me/it's here",
+    "id": "943dca35-7468-48d0-9229-f29417bf256f",
+    "title": "Bob's \"MCS27-18\" $(id)",
+    "at": "2026-12-04T04:34:28.675Z",
+    "name": "Bob's \"MCS27-18\" $(id) (branch 2)",
+    "branch": "cd '/Users/me/it'\\''s here' && NEXUS_PREVIOUS_SESSION='943dca35-7468-48d0-9229-f29417bf256f' NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE='Bob'\\''s \"MCS27-18\" $(id) (branch 2)' copilot -i 'You are a branch of Copilot session 943dca35-7468-48d0-9229-f29417bf256f (\"Bob'\\''s \"MCS27-18\" $(id)\"), made at 2026-12-04T04:34:28.675Z. Its history is NOT loaded, to save tokens. Use lazy recall: (1) Now run `python3 ~/.nexus/bin/recall.py index copilot 943dca35-7468-48d0-9229-f29417bf256f --before 2026-12-04T04:34:28.675Z` (my messages from it, one line each) and keep it as your topic index. (2) Before answering anything that may touch work from that session, or when I write \"from parent:\", run `python3 ~/.nexus/bin/recall.py search copilot 943dca35-7468-48d0-9229-f29417bf256f \"<keywords>\" --before 2026-12-04T04:34:28.675Z`. If nothing matches, try other words. (3) Use only what it returns, say where it came from (e.g. \"from the parent, #154\"), and if nothing relevant turns up, say so instead of guessing. (4) Never load the whole parent transcript. Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.'",
+    "continue": "cd '/Users/me/it'\\''s here' && NEXUS_PREVIOUS_SESSION='943dca35-7468-48d0-9229-f29417bf256f' NEXUS_SESSION_TITLE='Bob'\\''s \"MCS27-18\" $(id) (cont.)' copilot -i 'Continuing from Copilot session 943dca35-7468-48d0-9229-f29417bf256f (\"Bob'\\''s \"MCS27-18\" $(id)\"), whose context was getting long. The session-start hook points you at the handover for this branch when there is one: read it first. The previous Copilot session id is 943dca35-7468-48d0-9229-f29417bf256f. Then summarise where things stand in a few lines and ask me what is next.'"
+  },
+  {
+    "agent": "cortex",
+    "cwd": "/tmp",
+    "id": "abcdef12-0000",
+    "title": "",
+    "at": "2026-12-04T04:34:28.675Z",
+    "name": "abcdef12 (branch 2)",
+    "branch": "cd '/tmp' && NEXUS_PREVIOUS_SESSION='abcdef12-0000' NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE='abcdef12 (branch 2)' cortex 'You are a branch of Cortex session abcdef12-0000, made at 2026-12-04T04:34:28.675Z. Its history is NOT loaded, to save tokens. Use lazy recall: (1) Now run `python3 ~/.nexus/bin/recall.py index cortex abcdef12-0000 --before 2026-12-04T04:34:28.675Z` (my messages from it, one line each) and keep it as your topic index. (2) Before answering anything that may touch work from that session, or when I write \"from parent:\", run `python3 ~/.nexus/bin/recall.py search cortex abcdef12-0000 \"<keywords>\" --before 2026-12-04T04:34:28.675Z`. If nothing matches, try other words. (3) Use only what it returns, say where it came from (e.g. \"from the parent, #154\"), and if nothing relevant turns up, say so instead of guessing. (4) Never load the whole parent transcript. Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.'",
+    "continue": "cd '/tmp' && NEXUS_PREVIOUS_SESSION='abcdef12-0000' NEXUS_SESSION_TITLE='abcdef12 (cont.)' cortex 'Continuing from Cortex session abcdef12-0000, whose context was getting long. The session-start hook points you at the handover for this branch when there is one: read it first. For more detail, run: cortex conversations transcript --output=json abcdef12-0000 Then summarise where things stand in a few lines and ask me what is next.'"
+  }
+]

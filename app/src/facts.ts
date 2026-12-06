@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   type ContextFacts,
   countPorcelain,
+  parseAlerts,
   parseCopilotCompactions,
   parseCortexContext,
   parseCount,
@@ -70,10 +71,12 @@ const NO_REPO: RepoFacts = { uncommitted: null, unpushed: null, verifiedAt: null
  */
 export const createFacts = ({
   home = homedir(),
+  nexusHome = join(homedir(), '.nexus'),
   verify = join(homedir(), '.local', 'bin', 'verify'),
   probes = defaultFactsProbes,
 }: {
   home?: string;
+  nexusHome?: string;
   verify?: string;
   probes?: FactsProbes;
 } = {}) => {
@@ -121,6 +124,12 @@ export const createFacts = ({
     return null;
   };
 
+  const alertFacts = async (record: SessionRecord) => {
+    if (!SESSION_ID.test(record.sessionId)) return [];
+    const text = await probes.readText(join(nexusHome, 'alerts', `${record.sessionId}.json`));
+    return text === null ? [] : parseAlerts(text);
+  };
+
   const scan = async (
     records: readonly SessionRecord[],
     now = Date.now(),
@@ -133,12 +142,14 @@ export const createFacts = ({
         if (!byCwd.has(record.cwd)) byCwd.set(record.cwd, repoFacts(record.cwd));
         if (record.ticket && !byTicket.has(record.ticket))
           byTicket.set(record.ticket, ticketFacts(record.ticket, now));
-        const [repo, ticket, context] = await Promise.all([
+        const [repo, ticket, context, alerts] = await Promise.all([
           byCwd.get(record.cwd) as Promise<RepoFacts>,
           record.ticket ? byTicket.get(record.ticket) : null,
           contextFacts(record),
+          alertFacts(record),
         ]);
-        return [record.sessionId, { ...repo, ticket: ticket ?? null, context }] as const;
+        const extra = alerts.length ? { alerts } : {};
+        return [record.sessionId, { ...repo, ticket: ticket ?? null, context, ...extra }] as const;
       }),
     );
     return new Map(entries.flatMap((entry) => (entry ? [entry] : [])));

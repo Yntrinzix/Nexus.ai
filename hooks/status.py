@@ -484,6 +484,13 @@ def main(argv):
                 title = " ".join(os.environ.get("NEXUS_SESSION_TITLE", "").split())  # parent's, set by Nexus
                 if title:
                     rec["title"] = redact(title)[:TITLE_MAX]
+        elif kind == "start":  # a resumed session runs under a new agent process
+            pid = agent_pid()
+            if pid and pid != rec.get("pid"):
+                rec["pid"] = pid
+                rec["tty"], inner = ttys(pid)
+                if inner and inner != rec["tty"]:
+                    rec["innerTty"] = inner
         new = apply(rec, kind, p, now)
         if new is None:
             forget(path)

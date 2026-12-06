@@ -113,7 +113,7 @@ let facts: ReadonlyMap<string, SessionFacts> = new Map();
 let ledger: Ledger = {};
 const ledgerFile = () => path.join(config.home, 'lineage.json');
 const savedFile = path.join(config.home, 'saved-sessions.json');
-const sessionDocs = createDocs();
+const sessionDocs = createDocs({ nexusHome: config.home });
 const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
 let goneIds: ReadonlySet<string> = new Set();
 let seeded = false;
@@ -762,7 +762,7 @@ const start = () => {
 
   // Sessions started before the hooks were installed only show up as processes.
   const discovery = createDiscovery();
-  const repoFacts = createFacts();
+  const repoFacts = createFacts({ nexusHome: config.home });
   const discover = () =>
     void discovery
       .scan()

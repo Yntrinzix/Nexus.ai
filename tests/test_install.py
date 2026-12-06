@@ -75,13 +75,18 @@ class Install(unittest.TestCase):
             self.assertEqual(sum("status.py\" %s --agent cortex" % event in c for c in cmds), 1, event)
         post = [g for g in cfg["hooks"]["PostToolUse"] if "status.py" in json.dumps(g)]
         self.assertEqual(post[0]["matcher"], ".*")
+        for event in ["UserPromptSubmit", "PreToolUse"]:
+            cmds = [h["command"] for g in cfg["hooks"][event] for h in g["hooks"] if h.get("type") == "command"]
+            self.assertEqual(sum("family.py\" %s --agent cortex" % event in c for c in cmds), 1, event)
 
         board = json.loads(self.h.copilot_board.read_text())
         self.assertEqual(board["version"], 1)
         self.assertEqual(
             sorted(board["hooks"]),
-            sorted(["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]),
+            sorted(["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd", "preToolUse"]),
         )
+        self.assertIn("family.py", json.dumps(board["hooks"]["userPromptSubmitted"]))
+        self.assertIn("status.py", json.dumps(board["hooks"]["userPromptSubmitted"]))
         self.assertNotIn("permissionRequest", board["hooks"], "fires for auto-approved tools; would show false needs-you")
         self.assertEqual((self.h.copilot / "hooks" / "archangel.json").read_bytes(), self.original_archangel)
 

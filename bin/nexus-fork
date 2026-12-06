@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Branch or hand over the agent session you are typing in, exactly like the Nexus card buttons.
+
+  nexus-fork branch [N]   open N new terminals (1-5, default 1), each a lazy-recall branch of this session
+  nexus-fork handover     write the handover now, then open one terminal that continues this session
+  --dry-run               print the commands instead of opening terminals
+  --cwd <dir>             open the new terminal(s) in <dir> (e.g. a worktree) instead of this session's folder
+
+Sharing between sessions (notes are capped, delivered once on the receiver's next prompt):
+  nexus-fork report "<summary>"          send a summary to the parent this branch came from
+  nexus-fork note <who> "<text>"         who: parent | family | linked | a session id, id prefix or title
+  nexus-fork link <who>                  link this session with another, both ways (Archangel asks for it)
+  nexus-fork unlink [<who>]              drop one link, or all of this session's links
+  nexus-fork family                      show parent, siblings, branches and links
+  nexus-fork inbox                       show unread notes without marking them read
+
+The session is found from CORTEX_SESSION_ID, else by walking up from this process to a pid that
+$NEXUS_HOME/sessions knows (Copilot). The prompts and shell commands match app/src/terminal/commands.ts;
+tests/fixtures/fork-golden.json holds both sides to the same output.
+"""
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import family_merge  # noqa: E402
+import family_store  # noqa: E402
+
+SESSION_ID = family_store.SESSION_ID  # never "." or ".."
+RECALL = "~/.nexus/bin/recall.py"
+MAX_BRANCHES = 5
+OPEN_SCRIPT = """on run argv
+  tell application "Terminal"
+    do script (item 1 of argv)
+    activate
+  end tell
+  return "ok"
+end run"""
+
+
+def nexus_home():
+    return Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
+
+
+def shell_quote(value):
+    return "'%s'" % value.replace("'", "'\\''")
+
+
+def agent_name(agent):
+    return "Copilot" if agent == "copilot" else "Cortex"
+
+
+def continue_prompt(agent, sid, title):
+    return " ".join([
+        "Continuing from %s session %s%s, whose context was getting long." % (agent_name(agent), sid, ' ("%s")' % title if title else ""),
+        "The session-start hook points you at the handover for this branch when there is one: read it first.",
+        "For more detail, run: cortex conversations transcript --output=json %s" % sid
+        if agent == "cortex" else "The previous Copilot session id is %s." % sid,
+        "Then summarise where things stand in a few lines and ask me what is next.",
+    ])
+
+
+def launch(agent, prompt):
+    return ("copilot -i %s" if agent == "copilot" else "cortex %s") % shell_quote(prompt)
+
+
+def valid(agent, cwd, sid):
+    return bool(SESSION_ID.match(sid or "")) and agent in ("cortex", "copilot") and bool(cwd)
+
+
+def continue_command(agent, cwd, parent, title):
+    if not valid(agent, cwd, parent):
+        return None
+    name = "%s (cont.)" % (title or parent[:8])
+    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_SESSION_TITLE=%s %s" % (
+        shell_quote(cwd), shell_quote(parent), shell_quote(name), launch(agent, continue_prompt(agent, parent, title)))
+
+
+def branch_prompt(agent, sid, title, at):
+    def recall(mode, extra=""):
+        return "python3 %s %s %s %s%s --before %s" % (RECALL, mode, agent, sid, extra, at)
+    return " ".join([
+        "You are a branch of %s session %s%s, made at %s." % (agent_name(agent), sid, ' ("%s")' % title if title else "", at),
+        "Its history is NOT loaded, to save tokens. Use lazy recall:",
+        "(1) Now run `%s` (my messages from it, one line each) and keep it as your topic index." % recall("index"),
+        '(2) Before answering anything that may touch work from that session, or when I write "from parent:", run `%s`. If nothing matches, try other words.' % recall("search", ' "<keywords>"'),
+        '(3) Use only what it returns, say where it came from (e.g. "from the parent, #154"), and if nothing relevant turns up, say so instead of guessing.',
+        "(4) Never load the whole parent transcript.",
+        "Start by listing the main topics from the index in at most 8 short bullets, then ask me what this branch should do.",
+    ])
+
+
+def branch_command(agent, cwd, parent, title, at, name):
+    if not valid(agent, cwd, parent):
+        return None
+    if not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$", at):
+        return None
+    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=%s %s" % (
+        shell_quote(cwd), shell_quote(parent), shell_quote(name), launch(agent, branch_prompt(agent, parent, title, at)))
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def parent_pid(pid):
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        return int(out.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def find_session(env=os.environ, start_pid=None, ppid=parent_pid):
+    """This session's record from $NEXUS_HOME/sessions, or None."""
+    sessions = nexus_home() / "sessions"
+    sid = env.get("CORTEX_SESSION_ID", "")
+    if SESSION_ID.match(sid):
+        record = read_json(sessions / ("%s.json" % sid))
+        if record:
+            return record
+    by_pid = {}
+    for path in sessions.glob("*.json"):
+        record = read_json(path)
+        if isinstance(record, dict) and record.get("pid"):
+            by_pid[int(record["pid"])] = record
+    pid = start_pid or os.getppid()
+    for _ in range(12):  # agent → shell → this script is a few hops; stop well before launchd
+        if pid <= 1:
+            break
+        if pid in by_pid:
+            return by_pid[pid]
+        pid = ppid(pid)
+    return None
+
+
+def branch_count(sid):
+    ledger = read_json(nexus_home() / "lineage.json") or {}
+    return sum(1 for e in ledger.values() if isinstance(e, dict) and e.get("parentId") == sid and e.get("kind") == "branch")
+
+
+def reserve_numbers(sid, count):
+    """First of `count` branch numbers for `sid`. Remembers the last one handed out, because a branch only
+    reaches lineage.json once its session starts: back-to-back runs would otherwise all be "(branch 1)"."""
+    path = nexus_home() / "branch-numbers.json"
+    with family_store._store_lock():
+        issued = read_json(path) or {}
+        last = issued.get(sid) if isinstance(issued.get(sid), int) else 0
+        first = max(branch_count(sid), last) + 1
+        issued[sid] = first + count - 1
+        family_store._write_json(path, issued)
+    return first
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def launcher(command):
+    """A private one-shot script holding the command; returns the short line typed into the window.
+
+    Typing the ~1.2 KB command itself into several windows still starting zsh gets it mangled
+    (lost closing quote, shell stuck at `quote>`): 1 of 4 survived a burst, 4 of 4 once short.
+    """
+    folder = nexus_home() / "launch"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="fork-", suffix=".sh", dir=folder)  # 0600
+    with os.fdopen(fd, "w") as script:
+        script.write('rm -f -- "$0"\n%s\n' % command)
+    return "sh %s" % shell_quote(path)
+
+
+def open_terminal(command):
+    result = subprocess.run(["osascript", "-e", OPEN_SCRIPT, launcher(command)], capture_output=True, text=True, timeout=15)
+    if result.returncode == 0:
+        return "opened"
+    return "denied" if "(-1743)" in result.stderr else "error"
+
+
+def write_handover(record):
+    script = Path.home() / ".ai" / "harness" / "hooks" / "handover.py"
+    if not script.exists():
+        print("warning: %s not found, continuing without a fresh handover" % script, file=sys.stderr)
+        return False
+    payload = json.dumps({"session_id": record["sessionId"], "cwd": record["cwd"]})
+    done = subprocess.run([sys.executable, str(script), "end", "--harness", record["agent"]],
+                          input=payload, cwd=record["cwd"], capture_output=True, text=True, timeout=20)
+    if done.returncode != 0:
+        print("warning: handover.py exited %d" % done.returncode, file=sys.stderr)
+    return done.returncode == 0
+
+
+def plan(action, count, record, at, first=None):
+    """The shell commands to open, in order."""
+    agent, cwd, sid, title = record.get("agent"), record.get("cwd"), record.get("sessionId"), record.get("title") or ""
+    if action == "handover":
+        command = continue_command(agent, cwd, sid, title)
+        return [command] if command else []
+    first = first or branch_count(sid) + 1
+    commands = [branch_command(agent, cwd, sid, title, at, "%s (branch %d)" % (title or sid[:8], first + k)) for k in range(count)]
+    return [c for c in commands if c]
+
+
+def known_sessions():
+    """{id: title} for every session Nexus has seen: lineage first, live records on top."""
+    titles = {}
+    ledger = read_json(nexus_home() / "lineage.json") or {}
+    for sid, entry in ledger.items():
+        if isinstance(entry, dict) and SESSION_ID.match(sid):
+            titles[sid] = entry.get("title") or ""
+    for path in (nexus_home() / "sessions").glob("*.json"):
+        rec = read_json(path)
+        if isinstance(rec, dict) and SESSION_ID.match(str(rec.get("sessionId") or "")):
+            titles[rec["sessionId"]] = titles.get(rec["sessionId"]) or rec.get("title") or ""  # card title wins
+    return titles
+
+
+def resolve(who, me):
+    """Session ids `who` names, from this session's point of view. Raises ValueError when unclear."""
+    fam = family_store.family(me)
+    if who == "parent":
+        if not fam["parent"]:
+            raise ValueError("this session isn't a branch, so it has no parent to report to")
+        return [fam["parent"]]
+    if who == "family":
+        ids = ([fam["parent"]] if fam["parent"] else []) + fam["siblings"] + fam["children"]
+        if not ids:
+            raise ValueError("this session has no parent, siblings or branches")
+        return ids
+    if who == "linked":
+        ids = family_store.linked(me)
+        if not ids:
+            raise ValueError("this session isn't linked to any other")
+        return ids
+    titles = {sid: t for sid, t in known_sessions().items() if sid != me}  # never yourself
+    lowered = who.lower()
+    by_title = {sid for sid, t in titles.items() if t and t.lower() == lowered}
+    by_prefix = {who} if who in titles else {sid for sid in titles if len(who) >= 6 and sid.startswith(who)}
+    if by_title and by_prefix and by_title != by_prefix:
+        matches = sorted(by_title | by_prefix)  # an exact title and an id prefix disagree: ask, don't guess
+    else:
+        matches = sorted(by_title or by_prefix)
+        if not matches and len(who) >= 3:
+            matches = sorted(sid for sid, t in titles.items() if t and lowered in t.lower())
+    if len(matches) == 1:
+        return matches
+    if not matches:
+        raise ValueError('no session matches "%s"' % who)
+    raise ValueError('"%s" matches %d sessions: %s' % (who, len(matches), ", ".join(
+        "%s (%s)" % (titles[m] or "untitled", m[:8]) for m in matches[:6])))
+
+
+def share(action, args, record):
+    """report / note / link / unlink / family / inbox. Returns an exit code."""
+    me = record["sessionId"]
+    my_title = family_store.title(me, record)
+    titles = known_sessions()
+    name = lambda sid: "%s (%s)" % (titles.get(sid) or "untitled", sid[:8])  # noqa: E731
+    try:
+        if action == "report":
+            if len(args) != 1:
+                raise ValueError('usage: nexus-fork report "<summary>"')
+            text = family_merge.report_text(me, my_title, args[0], record.get("cwd"))
+            targets = deliver(resolve("parent", me), me, my_title, text, "report", name)
+            if targets:
+                family_merge.mark_reported(me)
+        elif action == "note":
+            if len(args) != 2:
+                raise ValueError('usage: nexus-fork note <who> "<text>"')
+            targets = deliver(resolve(args[0], me), me, my_title, args[1], "note", name)
+        elif action == "link":
+            if len(args) != 1 or args[0] in ("parent", "family", "linked"):
+                raise ValueError("usage: nexus-fork link <session id, id prefix or title>")
+            targets = resolve(args[0], me)
+            family_store.link(me, targets[0])
+            for sid in (me, targets[0]):
+                family_store.refresh_link_alerts(sid, titles)
+            print("linked with %s" % name(targets[0]))
+            return 0
+        elif action == "unlink":
+            if len(args) > 1:
+                raise ValueError("usage: nexus-fork unlink [<who>]")
+            other = resolve(args[0], me)[0] if args else None
+            before = family_store.linked(me)
+            family_store.unlink(me, other)
+            for sid in [me] + before:
+                family_store.refresh_link_alerts(sid, titles)
+            print("unlinked %s" % (name(other) if other else "everything"))
+            return 0
+        elif action == "family":
+            fam = family_store.family(me)
+            rows = [("parent", [fam["parent"]] if fam["parent"] else []), ("siblings", fam["siblings"]),
+                    ("branches", fam["children"]), ("linked", family_store.linked(me))]
+            for label, ids in rows:
+                print("%-9s %s" % (label + ":", ", ".join(name(i) for i in ids) or "none"))
+            return 0
+        elif action == "inbox":
+            notes = family_store.unread(me)
+            for note in notes:
+                print("%s: %s" % (name(note.get("from", "")), note["text"]))
+            if not notes:
+                print("no unread notes")
+            return 0
+    except ValueError as error:
+        print("nexus-fork: %s" % error, file=sys.stderr)
+        return 2
+    if not targets:
+        return 1
+    print("sent to %s" % ", ".join(name(t) for t in targets))
+    return 0
+
+
+def deliver(targets, me, my_title, text, kind, name):
+    """Send to each target; one failing never hides the others. Returns those that got it."""
+    sent = []
+    for to in targets:
+        try:
+            family_store.send(to, me, my_title, text, kind=kind)
+            sent.append(to)
+        except (OSError, ValueError) as error:
+            print("nexus-fork: not sent to %s: %s" % (name(to), error), file=sys.stderr)
+    return sent
+
+
+SHARE = ("report", "note", "link", "unlink", "family", "inbox")
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    dry = "--dry-run" in args
+    args = [a for a in args if a != "--dry-run"]
+    cwd = None
+    if "--cwd" in args:
+        i = args.index("--cwd")
+        cwd = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        if not cwd or not os.path.isdir(os.path.expanduser(cwd)):
+            print("nexus-fork: --cwd needs an existing folder", file=sys.stderr)
+            return 2
+        cwd = os.path.abspath(os.path.expanduser(cwd))
+    if args and args[0] in SHARE:
+        record = find_session()
+        if not record or not SESSION_ID.match(str(record.get("sessionId") or "")):
+            print("nexus-fork: can't tell which session this is (no Nexus record for it). Is the Nexus hook installed?", file=sys.stderr)
+            return 1
+        return share(args[0], args[1:], record)
+    if not args or args[0] not in ("branch", "handover") or len(args) > 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    action = args[0]
+    count = 1
+    if action == "branch" and len(args) == 2:
+        if not args[1].isdigit() or not 1 <= int(args[1]) <= MAX_BRANCHES:
+            print("nexus-fork: branch count must be 1-%d" % MAX_BRANCHES, file=sys.stderr)
+            return 2
+        count = int(args[1])
+    elif len(args) == 2:
+        print("nexus-fork: handover takes no count", file=sys.stderr)
+        return 2
+    record = find_session()
+    if not record:
+        print("nexus-fork: can't tell which session this is (no Nexus record for it). Is the Nexus hook installed?", file=sys.stderr)
+        return 1
+    if cwd:
+        record = dict(record, cwd=cwd)
+    first = None
+    if action == "branch" and not dry and SESSION_ID.match(str(record.get("sessionId") or "")):
+        first = reserve_numbers(record["sessionId"], count)
+    commands = plan(action, count, record, now_iso(), first)
+    if not commands:
+        print("nexus-fork: this session's record can't be launched safely (agent, folder or id invalid)", file=sys.stderr)
+        return 1
+    if dry:
+        print("\n".join(commands))
+        return 0
+    if action == "handover":
+        write_handover(record)
+    results = []
+    for n, command in enumerate(commands):
+        if n:
+            time.sleep(0.5)  # lets each new window's login shell start before the next one opens
+        results.append(open_terminal(command))
+    for result in results:
+        print(result)
+    if "denied" in results:
+        print("nexus-fork: macOS blocked Terminal automation; allow it in System Settings > Privacy & Security > Automation", file=sys.stderr)
+    return 0 if all(r == "opened" for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

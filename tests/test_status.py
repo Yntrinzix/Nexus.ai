@@ -494,6 +494,20 @@ class TtyDetection(unittest.TestCase):
         rec = self.run_main(self.NESTED)
         self.assertEqual((rec["tty"], rec.get("innerTty")), ("/dev/ttys026", "/dev/ttys027"))
 
+    # Risk (QA round 2): a resumed session keeps its first pid, so collision checks think it closed.
+    def test_TTY_resume_refreshes_pid_and_tty(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(status, "HOME", Path(d)), \
+                mock.patch.object(status, "SESSIONS", Path(d) / "sessions"), \
+                mock.patch.object(status, "where", return_value=("nexus", "", "")), \
+                mock.patch.dict(os.environ, {"NEXUS_TAB_TITLE": "0"}):
+            for pid, tty in ((800, "ttys021"), (900, "ttys030")):
+                rows = [(1, 0, "??"), (pid - 300, 1, tty), (pid, pid - 300, tty)]
+                with self.ps(ps_table(rows)), mock.patch.object(status, "agent_pid", return_value=pid), \
+                        mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"sessionId": "re-1", "cwd": d}))):
+                    status.main(["sessionStart", "--agent", "cortex"])
+            rec = json.loads((Path(d) / "sessions" / "re-1.json").read_text())
+        self.assertEqual((rec["pid"], rec["tty"]), (900, "/dev/ttys030"))
+
     # Risk: plain tabs grow a redundant innerTty field consumers may misread.
     def test_TTY_main_plain_tab_has_no_inner_tty(self):
         rec = self.run_main([(1, 0, "??"), (500, 1, "ttys021"), (800, 500, "ttys021")])

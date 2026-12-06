@@ -23,13 +23,18 @@ import time
 from pathlib import Path
 
 STATUS = Path(__file__).resolve().parent / "hooks" / "status.py"
+FAMILY = Path(__file__).resolve().parent / "hooks" / "family.py"
 RECALL = Path(__file__).resolve().parent / "hooks" / "recall.py"
 BRIEF_RUN = Path(__file__).resolve().parent / "brief" / "run.py"
 NEXUS_STATUS = Path(__file__).resolve().parent / "bin" / "nexus-status"
+NEXUS_FORK = Path(__file__).resolve().parent / "bin" / "nexus-fork"
 BRIEF_LABEL = "ai.nexus.brief"
 COPILOT_EVENTS = ["sessionStart", "userPromptSubmitted", "notification", "postToolUse", "agentStop", "errorOccurred", "sessionEnd"]
 CORTEX_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]
-TOOL_EVENTS = {"PostToolUse"}  # Cortex tool events need a matcher
+TOOL_EVENTS = {"PostToolUse", "PreToolUse"}  # Cortex tool events need a matcher
+# family.py: notes, links and collisions from other sessions; prints only when it has something.
+COPILOT_FAMILY_EVENTS = ["userPromptSubmitted", "preToolUse"]
+CORTEX_FAMILY_EVENTS = ["UserPromptSubmit", "PreToolUse"]
 
 
 def copilot_home():
@@ -40,18 +45,22 @@ def cortex_home():
     return Path(os.environ.get("CORTEX_HOME") or Path.home() / ".snowflake" / "cortex")
 
 
-def command(event, agent):
-    return 'python3 "%s" %s --agent %s' % (STATUS, event, agent)
+def command(event, agent, script=STATUS):
+    return 'python3 "%s" %s --agent %s' % (script, event, agent)
 
 
 def is_ours(cmd, agent):
-    return isinstance(cmd, str) and "status.py" in cmd and ("--agent %s" % agent) in cmd
+    return isinstance(cmd, str) and ("status.py" in cmd or "family.py" in cmd) and ("--agent %s" % agent) in cmd
 
 
 def copilot_config():
     return {
         "version": 1,
-        "hooks": {e: [{"type": "command", "bash": command(e, "copilot"), "timeoutSec": 5}] for e in COPILOT_EVENTS},
+        "hooks": {
+            e: [{"type": "command", "bash": command(e, "copilot", script), "timeoutSec": 5}
+                for script, events in ((STATUS, COPILOT_EVENTS), (FAMILY, COPILOT_FAMILY_EVENTS)) if e in events]
+            for e in COPILOT_EVENTS + [x for x in COPILOT_FAMILY_EVENTS if x not in COPILOT_EVENTS]
+        },
     }
 
 
@@ -79,11 +88,12 @@ def strip_cortex(cfg):
 def add_cortex(cfg):
     cfg = strip_cortex(cfg)
     hooks = cfg.setdefault("hooks", {})
-    for e in CORTEX_EVENTS:
-        group = {"hooks": [{"type": "command", "command": command(e, "cortex"), "timeout": 5}]}
-        if e in TOOL_EVENTS:
-            group = dict(matcher=".*", **group)
-        hooks.setdefault(e, []).append(group)
+    for script, events in ((STATUS, CORTEX_EVENTS), (FAMILY, CORTEX_FAMILY_EVENTS)):
+        for e in events:
+            group = {"hooks": [{"type": "command", "command": command(e, "cortex", script), "timeout": 5}]}
+            if e in TOOL_EVENTS:
+                group = dict(matcher=".*", **group)
+            hooks.setdefault(e, []).append(group)
     return cfg
 
 
@@ -132,6 +142,7 @@ def show(changes):
 def link_recall(uninstall, dry):
     """$NEXUS_HOME/bin/recall.py → this repo's copy, so Nexus branches can name one short, stable path."""
     link_bin(RECALL, uninstall, dry)
+    link_bin(NEXUS_FORK, uninstall, dry)  # `nexus-fork`: "branch 3" / "handover" from inside a session
 
 
 def link_bin(target, uninstall, dry):
