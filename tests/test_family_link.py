@@ -55,6 +55,7 @@ class Links(unittest.TestCase):
         first = self.lines()[0]
         self.assertIn('recall.py search cortex %s "<words>"' % Y, first)
         self.assertNotIn("--before", first)
+        self.assertLess(first.index("saved docs"), first.index("recall.py"), "docs first, recall as fallback")
         self.live(Y, state="needs-you")
         self.assertNotIn("recall.py", self.lines()[0])
 

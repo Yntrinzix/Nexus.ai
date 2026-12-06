@@ -95,7 +95,7 @@ def prompt(sid, payload, now=None):
         text = line(title, snap, now_ms)
         agent = (rec or {}).get("agent") or meta.get("agent")
         if other not in seen and agent in ("cortex", "copilot"):
-            text += ". Search it: " + RECALL % (agent, other)
+            text += ". Check its saved docs and ~/.ai/Knowledge first; if they don't answer, search it: " + RECALL % (agent, other)
         lines.append(text)
     if fresh != seen:
         with family_store._store_lock():
