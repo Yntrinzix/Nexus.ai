@@ -221,7 +221,7 @@ def known_sessions():
     for path in (nexus_home() / "sessions").glob("*.json"):
         rec = read_json(path)
         if isinstance(rec, dict) and SESSION_ID.match(str(rec.get("sessionId") or "")):
-            titles[rec["sessionId"]] = rec.get("title") or titles.get(rec["sessionId"], "")
+            titles[rec["sessionId"]] = titles.get(rec["sessionId"]) or rec.get("title") or ""  # card title wins
     return titles
 
 
@@ -262,7 +262,8 @@ def resolve(who, me):
 
 def share(action, args, record):
     """report / note / link / unlink / family / inbox. Returns an exit code."""
-    me, my_title = record["sessionId"], record.get("title") or ""
+    me = record["sessionId"]
+    my_title = family_store.title(me, record)
     titles = known_sessions()
     name = lambda sid: "%s (%s)" % (titles.get(sid) or "untitled", sid[:8])  # noqa: E731
     try:

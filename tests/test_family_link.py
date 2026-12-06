@@ -41,12 +41,12 @@ class Links(unittest.TestCase):
         store.link(ME, Y)
         first = self.lines()
         self.assertEqual(len(first), 1)
-        self.assertTrue(first[0].startswith("Linked Session Y: working · nexus/feat/x"))
+        self.assertTrue(first[0].startswith("Linked Ledger Y: working · nexus/feat/x"))
         self.assertEqual(self.lines(), [])
         self.live(Y, state="done")
         self.assertEqual(self.lines(), [], "thinking/done flicker of a busy session is not news (QA-009)")
         self.live(Y, state="needs-you")
-        self.assertEqual(self.lines(), ["Linked Session Y: waiting on Archangel · nexus/feat/x"])
+        self.assertEqual(self.lines(), ["Linked Ledger Y: waiting on Archangel · nexus/feat/x"])
         self.assertEqual(self.lines(), [])
 
     def test_AC_C2_first_line_after_linking_says_how_to_search_without_a_cutoff(self):

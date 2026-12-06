@@ -261,3 +261,10 @@ def refresh_link_alerts(sid, titles):
     """The card's links chip, both sides of every link."""
     ids = linked(sid)
     set_alerts(sid, "links", [{"text": "Linked: %s" % ", ".join(titles.get(i) or i[:8] for i in ids)}] if ids else [])
+
+
+def title(sid, rec=None):
+    """The title the Nexus card shows: lineage.json holds it (Archangel's rename wins there), else the record's."""
+    entry = _json(home() / "lineage.json", {}).get(sid)
+    shown = entry.get("title") if isinstance(entry, dict) else ""
+    return shown or (rec or {}).get("title") or ""

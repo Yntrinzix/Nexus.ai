@@ -49,7 +49,7 @@ def titles(ids=None):
     out = {k: v.get("title") or "" for k, v in ledger.items() if isinstance(v, dict) and k in wanted}
     for sid in list(out):
         rec = session(sid) if store.SESSION_ID.match(sid) else {}
-        if rec.get("title"):
+        if rec.get("title") and not out[sid]:  # the card's title (lineage) wins over the hook's guess
             out[sid] = rec["title"]
     return out
 

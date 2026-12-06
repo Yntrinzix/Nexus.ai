@@ -86,7 +86,7 @@ def prompt(sid, payload, now=None):
     for other in others:
         rec = _record(other)
         meta = ledger.get(other) if isinstance(ledger.get(other), dict) else {}
-        title = family_store.clean((rec or {}).get("title") or meta.get("title") or "")[:60] or other[:8]
+        title = family_store.clean(meta.get("title") or (rec or {}).get("title") or "")[:60] or other[:8]
         snap = snapshot(rec)
         fp = fingerprint(snap)
         fresh[other] = fp

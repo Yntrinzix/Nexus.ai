@@ -284,5 +284,17 @@ class QaRegressions(Home):
         self.assertEqual(store.clean("token budget is fine"), "[redacted] is fine")
 
 
+class CardTitles(Home):
+    # Seen live: a card renamed "link test 1" showed as "Linked: unlink" (the hook's first-prompt title).
+    def test_renamed_card_title_wins_everywhere(self):
+        (self.home / "sessions" / ("%s.json" % A)).write_text(json.dumps({"sessionId": A, "title": "unlink", "pid": 1}))
+        self.assertEqual(store.title(A, {"title": "unlink"}), "Branch A")
+        self.assertEqual(fork.known_sessions()[A], "Branch A")
+        self.assertEqual(self.cli(A, "link", "Other work")[0], 0)
+        self.assertIn("Linked: Branch A", store.alerts_file(X).read_text())
+        self.assertEqual(self.cli(A, "note", "Other work", "hi")[0], 0)
+        self.assertEqual(store.unread(X)[-1]["fromTitle"], "Branch A")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -148,7 +148,7 @@ def live_sessions(now_ms=None):
 
 
 def name(rec, sid):
-    return "%s (%s)" % (family_store.clean(rec.get("title") or rec.get("repo") or "a session")[:50], sid[:8])
+    return "%s (%s)" % (family_store.clean(family_store.title(sid, rec) or rec.get("repo") or "a session")[:50], sid[:8])
 
 
 def ago(at_ms, now_ms):
