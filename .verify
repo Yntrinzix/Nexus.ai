@@ -1,0 +1,1 @@
+cd app && npx biome check src && npx tsc --noEmit && npx vitest run && cd .. && python3 -m unittest discover -s tests

@@ -18,6 +18,7 @@ import {
   Info,
   NotebookPen,
   Pencil,
+  ShieldAlert,
   Split,
   SquareArrowOutUpRight,
   Ticket,
@@ -28,7 +29,7 @@ import {
 } from 'lucide-react';
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useState } from 'react';
 import type { DocLinkGroup } from '../core/docs';
-import { CONTEXT_HIGH_PERCENT, CONTEXT_WARN_PERCENT } from '../core/facts';
+import { CONTEXT_HIGH_PERCENT, CONTEXT_WARN_PERCENT, verifyState } from '../core/facts';
 import { TITLE_MAX } from '../shared/ipc';
 import { GUESS_TEXT, NOT_FOUND_TEXT, type RowModel, TONE_LABEL, UNKNOWN_TEXT } from '../view';
 import { Badge } from './components/ui/badge';
@@ -110,6 +111,7 @@ export function SessionCard({
             {model.agent}
           </span>
           <div className="flex items-center gap-1">
+            <UnverifiedBadge model={model} />
             <FamilyBadge model={model} />
             <Tooltip>
               <TooltipTrigger asChild>
@@ -311,29 +313,75 @@ function TicketLine({ model }: { model: RowModel }) {
   );
 }
 
+const VERIFY_CHIP = {
+  changed: {
+    className: 'text-amber-300',
+    label: 'changed, not verified',
+    title: "this repo has uncommitted or unpushed work and verify hasn't passed for it",
+  },
+  clean: {
+    className: '',
+    label: 'not verified',
+    title: "verify hasn't passed for the current commit and changes",
+  },
+  'no-check': {
+    className: '',
+    label: 'no verify check',
+    title: 'verify finds no check command here: add a .verify file at the repo root',
+  },
+} as const;
+
+function VerifyChip({ model }: { model: RowModel }) {
+  const state = verifyState(model.facts);
+  if (!state) return null;
+  if (state === 'verified')
+    return (
+      <Chip
+        icon={CircleCheck}
+        className="verified text-emerald-300"
+        title="verify passed for the current commit and changes"
+      >
+        verified {model.verifiedAgo} ago
+      </Chip>
+    );
+  const chip = VERIFY_CHIP[state];
+  return (
+    <Chip
+      icon={state === 'changed' ? TriangleAlert : CircleDashed}
+      className={cn('verified', `verify-${state}`, chip.className)}
+      title={chip.title}
+    >
+      {chip.label}
+    </Chip>
+  );
+}
+
+/** Header icon when the repo changed without a verify pass, so it shows without opening Info. */
+function UnverifiedBadge({ model }: { model: RowModel }) {
+  if (verifyState(model.facts) !== 'changed') return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          className="unverified-badge flex items-center text-amber-300"
+          role="img"
+          aria-label={VERIFY_CHIP.changed.label}
+        >
+          <ShieldAlert className="size-3.5" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{VERIFY_CHIP.changed.title}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 /** The git checkout's state, shared by every session in it. */
 function RepoLine({ model }: { model: RowModel }) {
   const facts = model.facts;
   if (!facts?.inRepo) return null;
   return (
     <p className="repo-facts flex flex-wrap items-center gap-x-3 gap-y-1">
-      {model.verifiedAgo ? (
-        <Chip
-          icon={CircleCheck}
-          className="verified text-emerald-300"
-          title="verify passed for the current commit and changes"
-        >
-          verified {model.verifiedAgo} ago
-        </Chip>
-      ) : (
-        <Chip
-          icon={CircleDashed}
-          className="verified"
-          title="verify hasn't passed for the current commit and changes"
-        >
-          not verified
-        </Chip>
-      )}
+      <VerifyChip model={model} />
       {facts.uncommitted ? (
         <Chip icon={FileDiff} className="uncommitted text-amber-300">
           {facts.uncommitted} uncommitted

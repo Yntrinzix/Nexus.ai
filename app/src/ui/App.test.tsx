@@ -326,8 +326,39 @@ describe('renderer', () => {
     const bInfo = await info('b');
     expect(bInfo.querySelector('.docs')).toBeNull();
     expect(bInfo.querySelector('.verified')?.textContent).toBe('not verified');
+    expect(card('b')?.querySelector('.unverified-badge')).toBeNull();
     expect(bInfo.querySelector('.uncommitted')).toBeNull();
     expect((await info('c')).querySelector('.repo-facts')).toBeNull();
+  });
+
+  it('AC13: amber badge when the repo changed without a verify pass; quiet when no check exists', async () => {
+    const { send } = await setup();
+    const facts = (over: object) => ({
+      uncommitted: 3,
+      unpushed: 0,
+      verifiedAt: null,
+      inRepo: true,
+      ticket: null,
+      context: null,
+      ...over,
+    });
+    await send(
+      board([
+        row('a', { facts: facts({}) }),
+        row('b', { facts: facts({ hasVerifyCheck: false }) }),
+        row('c', { verifiedAgo: '2m', facts: facts({ verifiedAt: 1 }) }),
+      ]),
+    );
+    expect(card('a')?.querySelector('.unverified-badge')).not.toBeNull();
+    expect((await info('a')).querySelector('.verify-changed')?.textContent).toBe(
+      'changed, not verified',
+    );
+    expect(card('b')?.querySelector('.unverified-badge')).toBeNull();
+    expect((await info('b')).querySelector('.verify-no-check')?.textContent).toBe(
+      'no verify check',
+    );
+    expect(card('c')?.querySelector('.unverified-badge')).toBeNull();
+    expect((await info('c')).querySelector('.verified')?.textContent).toBe('verified 2m ago');
   });
 
   it('family alerts: header badge (amber on a warning) and full chips in Info', async () => {

@@ -39,6 +39,31 @@ const probes = (): FactsProbes & { run: ReturnType<typeof vi.fn> } => ({
 });
 
 describe('createFacts', () => {
+  it('AC13: asks verify --which only when unverified, and records a missing check', async () => {
+    for (const [which, expected] of [
+      ['command: x\n', true],
+      [null, false],
+    ] as const) {
+      const p = probes();
+      p.run.mockImplementation(async (command: string, args: string[]) => {
+        if (args[0] === 'rev-parse') return '/r/app\n';
+        if (args[0] === 'status') return '';
+        if (args[0] === 'rev-list') return '0\n';
+        if (command === VERIFY && args[0] === '--status') return null;
+        if (command === VERIFY && args[0] === '--which') return which;
+        return null;
+      });
+      const facts = await createFacts({ home: HOME, verify: VERIFY, probes: p }).scan(
+        [record('a', '/r/app')],
+        NOW,
+      );
+      expect(facts.get('a')?.hasVerifyCheck).toBe(expected);
+    }
+    const p = probes();
+    await createFacts({ home: HOME, verify: VERIFY, probes: p }).scan([record('a', '/r/app')], NOW);
+    expect(p.run.mock.calls.some(([, args]) => args[0] === '--which')).toBe(false);
+  });
+
   it('reads family alerts from NEXUS_HOME/alerts/<id>.json, only for safe session ids', async () => {
     const p = probes();
     const id = '0a1b2c3d-0000-4000-8000-00000000abcd';
@@ -67,6 +92,7 @@ describe('createFacts', () => {
       unpushed: 1,
       verifiedAt: new Date(2026, 10, 30, 11, 30).getTime(),
       inRepo: true,
+      hasVerifyCheck: true,
       ticket: {
         id: 'MCS27-18',
         state: 'in-progress',

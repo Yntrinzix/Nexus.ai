@@ -10,11 +10,42 @@ import {
   parseVerify,
   type SessionFacts,
   unsavedWarning,
+  verifyState,
 } from './facts';
 
 const NOW = new Date(2026, 10, 30, 12, 0).getTime();
 
 const progress = (front: string) => `---\n${front}\n---\n\nnotes`;
+
+describe('verifyState', () => {
+  const base: SessionFacts = {
+    uncommitted: 0,
+    unpushed: 0,
+    verifiedAt: null,
+    inRepo: true,
+    ticket: null,
+    context: null,
+  };
+  it.each([
+    ['AC13: changed files, no pass', { uncommitted: 2 }, 'changed'],
+    ['AC13: unpushed commits, no pass', { unpushed: 1 }, 'changed'],
+    ['AC13: clean, no pass', {}, 'clean'],
+    ['AC13: passed beats changes', { uncommitted: 2, verifiedAt: 1 }, 'verified'],
+    ['AC13: no check command', { uncommitted: 2, hasVerifyCheck: false }, 'no-check'],
+    [
+      'AC13: unknown check counts as present',
+      { uncommitted: 1, hasVerifyCheck: undefined },
+      'changed',
+    ],
+    ['AC13: git counts unavailable', { uncommitted: null, unpushed: null }, 'clean'],
+  ] as const)('%s', (_, over, expected) => {
+    expect(verifyState({ ...base, ...over } as SessionFacts)).toBe(expected);
+  });
+  it('AC13: nothing outside a repo or without facts', () => {
+    expect(verifyState({ ...base, inRepo: false })).toBeNull();
+    expect(verifyState(undefined)).toBeNull();
+  });
+});
 
 describe('git output', () => {
   it('counts porcelain entries, ignoring blank lines', () => {

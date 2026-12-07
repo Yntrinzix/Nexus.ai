@@ -60,6 +60,7 @@ interface RepoFacts {
   unpushed: number | null;
   verifiedAt: number | null;
   inRepo: boolean;
+  hasVerifyCheck?: boolean;
 }
 
 const NO_REPO: RepoFacts = { uncommitted: null, unpushed: null, verifiedAt: null, inRepo: false };
@@ -90,11 +91,16 @@ export const createFacts = ({
       probes.run('git', ['rev-list', '--count', 'HEAD', '--not', '--remotes'], top),
       probes.run(verify, ['--status'], top),
     ]);
+    const verifiedAt = verified === null ? null : parseVerify(verified);
+    // Only when unverified: is there a check command at all, or would the badge nag forever?
+    const hasVerifyCheck =
+      verifiedAt === null ? (await probes.run(verify, ['--which'], top)) !== null : true;
     return {
       uncommitted: status === null ? null : countPorcelain(status),
       unpushed: ahead === null ? null : parseCount(ahead),
-      verifiedAt: verified === null ? null : parseVerify(verified),
+      verifiedAt,
       inRepo: true,
+      hasVerifyCheck,
     };
   };
 

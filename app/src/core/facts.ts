@@ -27,6 +27,8 @@ export interface SessionFacts {
   verifiedAt: number | null;
   /** False outside a git repo, where verify has nothing to say. */
   inRepo: boolean;
+  /** False when verify finds no check command for the repo (`verify --which` fails); unknown counts as true. */
+  hasVerifyCheck?: boolean;
   ticket: TicketFacts | null;
   context: ContextFacts | null;
   /** Chips from $NEXUS_HOME/alerts/<id>.json: notes, links, collisions written by the family hook. */
@@ -98,6 +100,19 @@ export const parseVerify = (output: string): number | null => {
   const [, y, mo, d, h, mi] = match.map(Number);
   const at = new Date(y ?? 0, (mo ?? 1) - 1, d, h, mi).getTime();
   return Number.isFinite(at) ? at : null;
+};
+
+/**
+ * The card's verify chip. `changed` is the one to act on: the repo has uncommitted or unpushed
+ * work and verify hasn't passed for it. `no-check` means verify can't run there at all.
+ */
+export type VerifyState = 'verified' | 'changed' | 'clean' | 'no-check';
+
+export const verifyState = (facts: SessionFacts | undefined | null): VerifyState | null => {
+  if (!facts?.inRepo) return null;
+  if (facts.verifiedAt !== null) return 'verified';
+  if (facts.hasVerifyCheck === false) return 'no-check';
+  return facts.uncommitted || facts.unpushed ? 'changed' : 'clean';
 };
 
 /** Flat `key: value` frontmatter between the first two `---` lines of a progress.md. */
