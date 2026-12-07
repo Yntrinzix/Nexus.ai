@@ -6,6 +6,7 @@ import {
   type Edge,
   type EdgeProps,
   Handle,
+  MiniMap,
   type Node,
   type NodeChangeset,
   type NodeProps,
@@ -547,6 +548,15 @@ export function TreeView({
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={20} size={1} />
+        <MiniMap
+          pannable
+          zoomable
+          className="!bg-card/80 rounded-md border border-border/60"
+          maskColor="rgb(0 0 0 / 0.5)"
+          nodeColor="var(--color-muted-foreground)"
+          nodeBorderRadius={6}
+          style={{ width: 140, height: 90 }}
+        />
       </ReactFlow>
       <div className="absolute top-2 left-2 flex items-center gap-2 rounded-md bg-card/80 px-2 py-1 text-xs text-muted-foreground">
         <EdgeToggle
