@@ -986,9 +986,7 @@ describe('renderer', () => {
 
   it('opens on the Map view', async () => {
     await setup(null);
-    expect(screen.getByRole('tab', { name: 'Map' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
+    expect(screen.getByRole('tab', { name: 'Map' }).getAttribute('aria-selected')).toBe('true');
   });
 
   it('filters by any mix of states, with counts, and Show all clears them', async () => {
