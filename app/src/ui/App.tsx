@@ -171,12 +171,13 @@ const OPEN_SAVED_TOAST: Record<OpenSavedReply, string> = {
   invalid: 'That saved session can no longer be reopened',
 };
 
-type Tab = 'sessions' | 'saved' | 'tree';
+type Tab = 'map' | 'sessions' | 'brief' | 'saved';
 
 const TABS: { key: Tab; label: string }[] = [
+  { key: 'map', label: 'Map' },
   { key: 'sessions', label: 'Sessions' },
+  { key: 'brief', label: 'Brief' },
   { key: 'saved', label: 'Saved sessions' },
-  { key: 'tree', label: 'Tree' },
 ];
 
 const EMPTY_TREE: TreeGraph = { nodes: [], edges: [] };
@@ -206,7 +207,7 @@ export function App({ api }: { api: NexusApi }) {
   const [brief, setBrief] = useState<BriefPush | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<Tab>('sessions');
+  const [tab, setTab] = useState<Tab>('map');
   const [saved, setSaved] = useState<SavedSession[]>([]);
   const { toast, show } = useToast();
   const grid = useRef<HTMLElement>(null);
@@ -487,7 +488,7 @@ export function App({ api }: { api: NexusApi }) {
             ))}
           </div>
 
-          {tab === 'tree' ? (
+          {tab === 'map' ? (
             <TreeView
               graph={treeGraph}
               models={treeModels}
@@ -513,17 +514,17 @@ export function App({ api }: { api: NexusApi }) {
               onOpen={(id) => void openSaved(id)}
               onRemove={(id) => void removeSaved(id)}
             />
+          ) : tab === 'brief' ? (
+            <BriefCard
+              push={brief}
+              onRunNow={api.runBrief}
+              onSetProvider={api.setBriefProvider}
+              onDefer={api.deferBriefItem}
+              onUndefer={api.undeferBriefItem}
+              onOpenUrl={api.openBriefUrl}
+            />
           ) : (
             <>
-              <BriefCard
-                push={brief}
-                onRunNow={api.runBrief}
-                onSetProvider={api.setBriefProvider}
-                onDefer={api.deferBriefItem}
-                onUndefer={api.undeferBriefItem}
-                onOpenUrl={api.openBriefUrl}
-              />
-
               <OverlordCard
                 row={state.latest?.overlord ?? null}
                 onFocus={(id) => void focus(id)}

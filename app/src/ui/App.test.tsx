@@ -69,7 +69,8 @@ const board = (rows: RowView[], over: Partial<BoardPush> = {}): BoardPush => ({
   ...over,
 });
 
-const setup = async () => {
+// Nexus opens on Map; most tests drive the Sessions view, so setup moves there unless told not to.
+const setup = async (startOn: string | null = 'Sessions') => {
   let listener: (push: BoardPush) => void = () => {};
   let briefListener: (push: BriefPush) => void = () => {};
   let focusReply: FocusReply = 'ok';
@@ -151,6 +152,7 @@ const setup = async () => {
   await act(async () => {
     render(<App api={api} />);
   });
+  if (startOn) fireEvent.click(screen.getByRole('tab', { name: startOn }));
   return {
     api,
     send: (push: BoardPush) => act(() => listener(push)),
@@ -756,11 +758,11 @@ describe('renderer', () => {
     const button = (scope: HTMLElement, label: string) =>
       scope.querySelector(`button[aria-label="${label}"]`) as HTMLElement;
 
-    it('AC11: Tree tab shows the full session card for live nodes, Resume for closed ones', async () => {
+    it('AC11: Map tab shows the full session card for live nodes, Resume for closed ones', async () => {
       localStorage.setItem('nexus.tree.shown', '["c"]');
       const { api, send } = await setup();
       await send(treePush());
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       expect(grid()).toBeNull();
       expect(node('p').dataset.live).toBe('false');
       expect(node('c').querySelector('.session-card')).not.toBeNull();
@@ -778,7 +780,7 @@ describe('renderer', () => {
       localStorage.removeItem('nexus.tree.mode');
       const { send } = await setup();
       await send(treePush());
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       const toggle = (name: string) =>
         screen.getByRole('button', { name: new RegExp(`^${name}$`) });
       expect(toggle('Branches').getAttribute('aria-pressed')).toBe('true');
@@ -799,7 +801,7 @@ describe('renderer', () => {
       localStorage.setItem('nexus.tree.shown', '["c"]');
       const { api, send } = await setup();
       await send(treePush());
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       const card = node('c');
       expect((card.closest('.react-flow__node') as HTMLElement).style.pointerEvents).toBe('all');
       fireEvent.click(button(card, 'Branch'));
@@ -815,7 +817,7 @@ describe('renderer', () => {
       localStorage.removeItem('nexus.tree.shown');
       const { send } = await setup();
       await send(treePush());
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       expect(node('p')).toBeNull();
       fireEvent.click(button(node('c'), 'Show inactive'));
       expect(node('p')).not.toBeNull();
@@ -839,7 +841,7 @@ describe('renderer', () => {
           },
         }),
       );
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       expect(node('o').querySelector('.session-card')).not.toBeNull();
       expect(node('o').querySelector('.overlord-tag')?.textContent).toBe('Overlord');
       expect(node('b').querySelector('.overlord-tag')).toBeNull();
@@ -848,7 +850,7 @@ describe('renderer', () => {
     it('AC17: tree cards clamp the title to one line', async () => {
       const { send } = await setup();
       await send(treePush());
-      fireEvent.click(tab('Tree'));
+      fireEvent.click(tab('Map'));
       expect(node('c').querySelector('.title')?.closest('[class*="line-clamp-1"]')).not.toBeNull();
     });
 
@@ -975,10 +977,18 @@ describe('renderer', () => {
     expect(document.querySelector('[data-tile]')).toBeNull();
     // The only tabs are the views; states are filter chips, not tabs.
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Map',
       'Sessions',
+      'Brief',
       'Saved sessions',
-      'Tree',
     ]);
+  });
+
+  it('opens on the Map view', async () => {
+    await setup(null);
+    expect(screen.getByRole('tab', { name: 'Map' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 
   it('filters by any mix of states, with counts, and Show all clears them', async () => {
@@ -1091,16 +1101,15 @@ describe('renderer', () => {
     expect(document.title).toBe('Nexus');
   });
 
-  it('AC15: the Brief card is pinned above the session cards and follows pushes', async () => {
+  it('AC15: the Brief card has its own tab, off the Sessions tab, and follows pushes', async () => {
     const { api, send, sendBrief } = await setup();
     expect(api.getBrief).toHaveBeenCalled();
     await send(board([row('a')]));
+    expect(document.querySelector('.brief-card')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Brief' }));
     const brief = document.querySelector<HTMLElement>('.brief-card');
     expect(brief).not.toBeNull();
-    expect(
-      (brief as HTMLElement).compareDocumentPosition(card('a') as HTMLElement) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(card('a')).toBeNull();
     await sendBrief({ brief: null, state: 'missing', provider: null });
     expect(brief?.dataset.state).toBe('missing');
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
@@ -1111,13 +1120,14 @@ describe('renderer', () => {
 describe('pinned Overlord card (AC70, AC71)', () => {
   const pinned = () => document.querySelector<HTMLElement>('.overlord-card');
 
-  it('AC70: shows "Not running" under the brief when there is no Overlord session', async () => {
+  it('AC70: shows "Not running" at the top of Sessions when there is no Overlord session', async () => {
     const { send } = await setup();
     await send(board([row('a')]));
     expect(pinned()?.textContent).toContain('Overlord');
     expect(pinned()?.textContent).toContain('Not running');
-    const brief = document.querySelector('.brief-card');
-    expect(brief?.compareDocumentPosition(pinned() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(pinned()?.compareDocumentPosition(card('a') as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
   it.each([
