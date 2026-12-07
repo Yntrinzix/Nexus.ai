@@ -75,7 +75,31 @@ export const branchPrompt = (agent: string, id: string, title: string, at: strin
   ].join(' ');
 };
 
-/** `cd <cwd> && NEXUS_PREVIOUS_SESSION=<id> NEXUS_LINK_KIND=branch … <agent> <prompt>`; null if unsafe. */
+/** Makes a branch's git worktree when run; prints the folder to open (bin/nexus-worktree). */
+export const WORKTREE = '~/.nexus/bin/nexus-worktree';
+
+/** "Nexus Enhancement (branch 2)" → "nexus-enhancement-branch-2"; the worktree and its git branch name. */
+export const worktreeSlug = (name: string, parentId: string) => {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 40)
+    .replace(/^-+|-+$/g, '');
+  return (
+    slug ||
+    parentId
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 8) ||
+    'branch'
+  );
+};
+
+/**
+ * `cd <folder> && NEXUS_PREVIOUS_SESSION=<id> NEXUS_LINK_KIND=branch … <agent> <prompt>`; null if unsafe.
+ * With `worktree`, the folder is a new git worktree of <cwd> (or <cwd> itself outside git, or if the
+ * helper is missing or fails).
+ */
 export const branchCommand = (
   agent: string,
   cwd: string,
@@ -83,13 +107,17 @@ export const branchCommand = (
   title: string,
   at: string,
   name: string,
+  worktree = true,
 ) => {
   if (!SESSION_ID.test(parentId) || (agent !== 'cortex' && agent !== 'copilot') || !cwd)
     return null;
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at)) return null;
   const prompt = shellQuote(branchPrompt(agent, parentId, title, at));
   const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
-  return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
+  const folder = worktree
+    ? `"$(${WORKTREE} ${shellQuote(cwd)} ${shellQuote(worktreeSlug(name, parentId))} || printf %s ${shellQuote(cwd)})"`
+    : shellQuote(cwd);
+  return `cd ${folder} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
 
 /** First prompt for the Overlord: read-only review of today's brief and the board; it asks before any write. */

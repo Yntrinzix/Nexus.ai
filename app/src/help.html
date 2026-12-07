@@ -160,6 +160,20 @@
             to knowledge.
           </li>
           <li>
+            <b>Each branch gets its own worktree.</b> When the session is in a git repo, a branch opens in a
+            new git worktree at <code class="font-mono text-xs">~/Projects/Worktrees/&lt;repo&gt;/nexus/&lt;title&gt;-branch-N</code>,
+            on a new git branch <code class="font-mono text-xs">nexus/&lt;title&gt;-branch-N</code> made from the parent's current
+            commit, so two branches never edit the same folder. Outside git it opens in the parent's folder, as before.
+            <ul class="mt-1 list-disc space-y-0.5 pl-5">
+              <li>Uncommitted changes stay in the parent. The new terminal says how many files were left behind.</li>
+              <li><b>Continue</b> (handover) always reuses the same folder.</li>
+              <li>To turn it off: <b>Nexus › Open Branches in a Worktree</b> in the menu, or <code class="font-mono text-xs">nexus-fork branch --here</code>.
+                <code class="font-mono text-xs">--cwd &lt;dir&gt;</code> opens exactly there.</li>
+              <li>Nexus never deletes a worktree. Clean up by hand: <code class="font-mono text-xs">git worktree list</code>, then
+                <code class="font-mono text-xs">git worktree remove &lt;path&gt;</code> and <code class="font-mono text-xs">git branch -d nexus/&lt;name&gt;</code>.</li>
+            </ul>
+          </li>
+          <li>
             <b>From chat:</b> tell the agent <b>branch</b>, <b>branch 3</b> or <b>handover</b> and it runs
             <code class="font-mono text-xs">~/.nexus/bin/nexus-fork</code>, which does exactly what the buttons do (up to 5 branches at
             once). If you're doing git work it asks whether you mean a git branch.

@@ -22,7 +22,13 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-const DEFAULTS = { keepOnTop: false, notifyDetails: false, dismissed: {}, titles: {} };
+const DEFAULTS = {
+  keepOnTop: false,
+  notifyDetails: false,
+  dismissed: {},
+  titles: {},
+  worktreeForks: true,
+};
 
 describe('parseSettings', () => {
   // Risk: a corrupt settings file crashes startup or turns Keep on Top on by accident
@@ -49,6 +55,7 @@ describe('parseSettings', () => {
       bounds: { x: 0, y: 0, width: 400, height: 300 },
       dismissed: {},
       titles: {},
+      worktreeForks: true,
     });
   });
 
@@ -70,12 +77,29 @@ describe('parseSettings', () => {
     expect(parseSettings(JSON.stringify({ bounds }))).not.toHaveProperty('bounds');
   });
 
+  // Risk: a branch lands in the shared checkout because a missing or odd value turned worktrees off.
+  it.each([
+    [undefined, true],
+    ['no', true],
+    [0, true],
+    [true, true],
+    [false, false],
+  ])('worktreeForks %j → %j (only an explicit false opts out)', (value, expected) => {
+    expect(parseSettings(JSON.stringify({ worktreeForks: value })).worktreeForks).toBe(expected);
+  });
+
   // Risk: unknown keys leak into the settings object pushed to the renderer
   it('AC17 unknown keys are ignored', () => {
     const s = parseSettings(
       JSON.stringify({ evil: 1, keepOnTop: true, __proto__: { polluted: true } }),
     );
-    expect(Object.keys(s).sort()).toEqual(['dismissed', 'keepOnTop', 'notifyDetails', 'titles']);
+    expect(Object.keys(s).sort()).toEqual([
+      'dismissed',
+      'keepOnTop',
+      'notifyDetails',
+      'titles',
+      'worktreeForks',
+    ]);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
@@ -161,6 +185,7 @@ describe('readSettings / writeSettings', () => {
       bounds: { x: 10, y: 20, width: 500, height: 400 },
       dismissed: { a: { state: 'needs-you', needsYouSince: null } },
       titles: { a: 'My name' },
+      worktreeForks: false,
     };
     writeSettings(file, s);
     const call = vi.mocked(fs.writeFileSync).mock.calls[0];

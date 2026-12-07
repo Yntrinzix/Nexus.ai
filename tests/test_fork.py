@@ -63,6 +63,7 @@ class GoldenParity(unittest.TestCase):
         for c in GOLDEN:
             with self.subTest(agent=c["agent"], title=c["title"]):
                 self.assertEqual(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"]), c["branch"])
+                self.assertEqual(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"], False), c["branchHere"])
                 self.assertEqual(fork.continue_command(c["agent"], c["cwd"], c["id"], c["title"]), c["continue"])
 
     def test_refuses_unsafe_inputs(self):
@@ -180,6 +181,17 @@ class Cli(unittest.TestCase):
             self.assertTrue(out.startswith("cd %s && " % fork.shell_quote(os.path.abspath(other))))
             self.assertEqual(run(["branch", "--cwd", "/no/such/dir"])[0], 2)
             self.assertEqual(run(["branch", "--cwd"])[0], 2)
+        opener.assert_not_called()
+
+    # Risk: a branch opens in the shared checkout (the 2026-12-07 double build) or ignores an opt-out.
+    def test_branch_uses_worktree_unless_here_or_cwd_and_handover_never(self):
+        with Home([record()]), mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}), \
+                mock.patch.object(fork, "open_terminal") as opener, tempfile.TemporaryDirectory() as other:
+            wrapped = 'cd "$(%s ' % fork.WORKTREE
+            self.assertTrue(run(["branch", "--dry-run"])[1].startswith(wrapped))
+            self.assertTrue(run(["branch", "--here", "--dry-run"])[1].startswith("cd '/tmp/repo' && "))
+            self.assertTrue(run(["branch", "--cwd", other, "--dry-run"])[1].startswith("cd '%s' && " % os.path.abspath(other)))
+            self.assertTrue(run(["handover", "--dry-run"])[1].startswith("cd '/tmp/repo' && "))
         opener.assert_not_called()
 
     def test_handover_written_before_terminal_opens(self):
