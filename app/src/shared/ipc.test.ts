@@ -442,6 +442,46 @@ describe('createIpcHandlers', () => {
     expect(deps.dismiss).not.toHaveBeenCalled();
   });
 
+  // Risk: the worktree offer blocks the close, or fires for a tab that is still open.
+  it('closeSession offers worktree cleanup only after a real close, without waiting on it', async () => {
+    const { deps } = setup();
+    const afterClosed = vi.fn(() => new Promise(() => {}));
+    const confirmClose = async () => 'close' as const;
+    const closed = createIpcHandlers({
+      ...deps,
+      confirmClose,
+      closeTty: async () => 'closed',
+      afterClosed,
+    });
+    expect(await closed.closeSession('a')).toBe('closed');
+    expect(afterClosed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'a' }));
+    afterClosed.mockClear();
+    for (const reply of ['still-running', 'not-found', 'error'] as const) {
+      const h = createIpcHandlers({
+        ...deps,
+        confirmClose,
+        closeTty: async () => reply,
+        afterClosed,
+      });
+      expect(await h.closeSession('a')).toBe(reply);
+    }
+    const hidden = createIpcHandlers({ ...deps, confirmClose: async () => 'hide', afterClosed });
+    await hidden.closeSession('a');
+    expect(afterClosed).not.toHaveBeenCalled();
+  });
+
+  it('closeSession survives a failing worktree offer', async () => {
+    const { deps } = setup();
+    const afterClosed = vi.fn(async () => Promise.reject(new Error('boom')));
+    const h = createIpcHandlers({
+      ...deps,
+      confirmClose: async () => 'close',
+      closeTty: async () => 'closed',
+      afterClosed,
+    });
+    expect(await h.closeSession('a')).toBe('closed');
+  });
+
   it('closeSession cancel does nothing', async () => {
     const { deps } = setup();
     const closeTty = vi.fn(async () => 'closed' as const);

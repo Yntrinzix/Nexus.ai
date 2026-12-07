@@ -169,8 +169,12 @@
               <li><b>Continue</b> (handover) always reuses the same folder.</li>
               <li>To turn it off: <b>Nexus › Open Branches in a Worktree</b> in the menu, or <code class="font-mono text-xs">nexus-fork branch --here</code>.
                 <code class="font-mono text-xs">--cwd &lt;dir&gt;</code> opens exactly there.</li>
-              <li>Nexus never deletes a worktree. Clean up by hand: <code class="font-mono text-xs">git worktree list</code>, then
-                <code class="font-mono text-xs">git worktree remove &lt;path&gt;</code> and <code class="font-mono text-xs">git branch -d nexus/&lt;name&gt;</code>.</li>
+              <li>When you close a branch's terminal with ✕, Nexus offers to delete its worktree folder, but only if
+                nothing is lost: no uncommitted or untracked files, nothing still running inside, no other open session
+                there, and its work is already in <code class="font-mono text-xs">origin</code>'s main (squash merges count).
+                Otherwise it stays quiet. It never deletes without asking, and never deletes the branch.</li>
+              <li>Check one yourself: <code class="font-mono text-xs">nexus-worktree check &lt;path&gt;</code> lists the reasons it
+                isn't safe; <code class="font-mono text-xs">nexus-worktree remove &lt;path&gt;</code> deletes the folder only when it is.</li>
             </ul>
           </li>
           <li>

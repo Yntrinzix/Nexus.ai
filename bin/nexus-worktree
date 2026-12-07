@@ -2,13 +2,23 @@
 """Print the folder a Nexus branch should open in, making a git worktree for it when it can.
 
   nexus-worktree <cwd> <slug>
+  nexus-worktree check <path>
+  nexus-worktree remove <path>
 
 Inside a git repo: adds ~/Projects/Worktrees/<repo>/nexus/<slug> on a new branch nexus/<slug> from
 the current HEAD (a taken name gets -2, -3, ...) and prints it, keeping the same subfolder as <cwd>.
 Uncommitted changes stay behind in <cwd>; it says so on stderr. Outside git, or if anything fails,
-it prints <cwd> unchanged, so the branch still opens. It never removes a worktree.
+it prints <cwd> unchanged, so the branch still opens.
+
+check prints JSON {"safe", "path", "branch", "reasons"} for the Nexus worktree holding <path>. Safe
+means: it is a worktree under <root>/<repo>/nexus/ on a nexus/* branch, nothing has its cwd inside
+it, it has no uncommitted or untracked files, and merging it into origin's default branch (fetched
+first) would change nothing, which also holds after a squash merge. remove re-checks and, only when
+safe, removes the folder with plain `git worktree remove`. The branch is never deleted.
 NEXUS_WORKTREES overrides the root folder (tests).
 """
+
+import json
 
 import os
 import re
@@ -73,8 +83,101 @@ def worktree_for(cwd, slug):
     return str(inside if inside.is_dir() else dest)
 
 
+def processes_inside(top):
+    """Pids (other than ours) whose cwd is inside top; None when that can't be told."""
+    try:
+        done = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pids, pid = set(), None
+    for line in done.stdout.splitlines():
+        if line.startswith("p"):
+            pid = line[1:]
+        elif line.startswith("n") and pid and pid != str(os.getpid()):
+            where = os.path.realpath(line[1:])
+            if where == top or where.startswith(top + os.sep):
+                pids.add(pid)
+    return sorted(pids)
+
+
+def default_ref(top):
+    code, ref, _ = git(top, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    return ref.removeprefix("refs/remotes/") if code == 0 and ref else "origin/main"
+
+
+def check(path):
+    """Whether the Nexus worktree holding path can be removed without losing anything."""
+    verdict = {"safe": False, "path": None, "branch": None, "reasons": []}
+    reasons = verdict["reasons"]
+    if not os.path.isdir(path):
+        reasons.append("folder is gone")
+        return verdict
+    code, top, _ = git(path, "rev-parse", "--show-toplevel")
+    if code != 0 or not top:
+        reasons.append("not a git worktree")
+        return verdict
+    top = os.path.realpath(top)
+    verdict["path"] = top
+    base = os.path.realpath(root())
+    rel = Path(os.path.relpath(top, base)).parts
+    if len(rel) != 3 or rel[0] == ".." or rel[1] != "nexus":
+        reasons.append("not a Nexus worktree (outside %s/<repo>/nexus/)" % base)
+        return verdict
+    _, gitdir, _ = git(top, "rev-parse", "--path-format=absolute", "--git-dir")
+    _, common, _ = git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not gitdir or gitdir == common:
+        reasons.append("this is a main checkout, not a worktree")
+        return verdict
+    code, branch, _ = git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
+    verdict["branch"] = branch or None
+    if code != 0 or not branch.startswith("nexus/"):
+        reasons.append("not on a nexus/* branch")
+        return verdict
+    _, dirty, _ = git(top, "status", "--porcelain", "--untracked-files=all")
+    if dirty:
+        reasons.append("%d uncommitted or untracked file(s)" % len(dirty.splitlines()))
+    pids = processes_inside(top)
+    if pids is None:
+        reasons.append("couldn't tell whether anything is running inside it")
+    elif pids:
+        reasons.append("still in use by process %s" % ", ".join(pids))
+    target = default_ref(top)
+    if git(top, "fetch", "--quiet", "origin", target.split("/", 1)[1])[0] != 0:
+        reasons.append("couldn't fetch %s, so can't confirm the work is in it" % target)
+    else:
+        code, merged, _ = git(top, "merge-tree", "--write-tree", target, "HEAD")
+        _, tree = git(top, "rev-parse", "%s^{tree}" % target)[:2]
+        if code != 0 or merged.splitlines()[:1] != [tree]:
+            reasons.append("has work that isn't in %s yet" % target)
+    verdict["safe"] = not reasons
+    return verdict
+
+
+def remove(path):
+    verdict = check(path)
+    if verdict["safe"]:
+        _, common, _ = git(verdict["path"], "rev-parse", "--path-format=absolute", "--git-common-dir")
+        done = subprocess.run(["git", "--git-dir", common, "worktree", "remove", verdict["path"]],
+                              capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            verdict["safe"] = False
+            verdict["reasons"].append("git worktree remove failed: %s" % (done.stderr.strip() or done.returncode))
+        verdict["removed"] = done.returncode == 0
+    else:
+        verdict["removed"] = False
+    return verdict
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 2 and args[0] in ("check", "remove"):
+        path = os.path.expanduser(args[1])
+        try:
+            verdict = check(path) if args[0] == "check" else remove(path)
+        except (OSError, subprocess.SubprocessError) as error:
+            verdict = {"safe": False, "path": None, "branch": None, "reasons": [str(error)], "removed": False}
+        print(json.dumps(verdict))
+        return 0 if verdict["safe"] else 1
     if len(args) != 2:
         print(__doc__.strip(), file=sys.stderr)
         return 2

@@ -75,6 +75,7 @@ import {
 import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab } from './terminal/close-tab';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
+import { offerCleanup, type Verdict } from './terminal/worktree-cleanup';
 import { AGENT_NAME } from './view';
 import { createWatcher, type WatcherUpdate } from './watcher';
 
@@ -145,6 +146,20 @@ const familyOf = (record: SessionRecord): Family => {
   return { parents: parents.map(member), siblings: siblings.map(member) };
 };
 const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
+const WORKTREE_SCRIPT = path.join(homedir(), '.nexus', 'bin', 'nexus-worktree');
+const WORKTREE_ROOT = process.env.NEXUS_WORKTREES || path.join(homedir(), 'Projects', 'Worktrees');
+
+const runWorktree = (action: 'check' | 'remove', folder: string) =>
+  new Promise<string>((resolve) => {
+    if (!existsSync(WORKTREE_SCRIPT)) return resolve('');
+    // Exit 1 means "unsafe"; the JSON on stdout says why, so it is read either way.
+    execFile('python3', [WORKTREE_SCRIPT, action, folder], { timeout: 90_000 }, (_error, stdout) =>
+      resolve(String(stdout)),
+    );
+  });
+
+const worktreeDialog = async (options: Electron.MessageBoxOptions) =>
+  win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
 let goneIds: ReadonlySet<string> = new Set();
 let seeded = false;
 let resumeScan = false;
@@ -505,6 +520,45 @@ const handlers = createIpcHandlers({
       ? await dialog.showMessageBox(win, options)
       : await dialog.showMessageBox(options);
     return response === 0 ? 'close' : response === 1 ? 'hide' : 'cancel';
+  },
+  afterClosed: async (record) => {
+    const result = await offerCleanup(record.cwd, {
+      root: WORKTREE_ROOT,
+      run: runWorktree,
+      liveCwds: () =>
+        [...records.values()]
+          .filter(
+            (r) =>
+              r.sessionId !== record.sessionId && r.state !== 'done' && !goneIds.has(r.sessionId),
+          )
+          .map((r) => r.cwd),
+      ask: async (verdict: Verdict) => {
+        const { response } = await worktreeDialog({
+          type: 'question',
+          buttons: ['Delete Worktree Folder', 'Keep It'],
+          defaultId: 1,
+          cancelId: 1,
+          message: "This branch's work is in main. Delete its worktree folder?",
+          detail: [
+            `${AGENT_NAME[record.agent] ?? record.agent}: ${record.title || record.sessionId.slice(0, 8)}`,
+            verdict.path ?? '',
+            '',
+            `Nothing uncommitted, nothing running inside, and its work is already in main. The branch ${verdict.branch ?? ''} stays, so it can be checked out again.`,
+          ].join('\n'),
+        });
+        return response === 0 ? 'delete' : 'keep';
+      },
+      failed: async (verdict: Verdict) => {
+        await worktreeDialog({
+          type: 'warning',
+          buttons: ['OK'],
+          message: 'The worktree folder was kept.',
+          detail: [verdict.path ?? record.cwd, '', ...verdict.reasons].join('\n'),
+        });
+      },
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    log('worktree.cleanup', { id: record.sessionId, result });
   },
   // The harness's own handover, now rather than at session end; skipped quietly if it isn't installed.
   writeHandover: (record) =>

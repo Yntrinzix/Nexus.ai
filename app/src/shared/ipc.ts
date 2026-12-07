@@ -197,6 +197,8 @@ export interface IpcDeps {
   /** Native confirmation in main; the renderer never decides to close a tab. */
   confirmClose?: (record: SessionRecord) => Promise<CloseChoice>;
   closeTty?: (tty: string) => Promise<Exclude<CloseReply, 'hidden' | 'cancelled' | 'invalid'>>;
+  /** After a tab closes: offers to delete its branch worktree when safe. Never awaited by the close. */
+  afterClosed?: (record: SessionRecord) => Promise<unknown>;
   /** Writes the harness handover now (best effort). */
   writeHandover?: (record: SessionRecord) => Promise<void>;
   /** Opens a new Terminal window running a command main built itself. */
@@ -344,7 +346,9 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       const choice = await deps.confirmClose(record);
       if (choice === 'cancel') return 'cancelled';
       if (choice === 'hide') return hide();
-      return deps.closeTty(record.tty);
+      const reply = await deps.closeTty(record.tty);
+      if (reply === 'closed') deps.afterClosed?.(record).catch(() => {});
+      return reply;
     },
     /** Writes a handover, opens the same agent in a new window pointed at it, then offers to close the old tab. */
     continueSession: async (id: unknown): Promise<ContinueReply> => {
