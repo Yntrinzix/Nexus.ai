@@ -359,7 +359,7 @@ export const createDocs = ({
   };
 
   /** Docs written by live sessions linked to this one (`$NEXUS_HOME/links.json`); closed ones have none. */
-  const linkedDocs = async (sessionId: string) => {
+  const linkedDocs = async (sessionId: string, ctx: Context) => {
     let table: unknown;
     try {
       table = JSON.parse((await probes.readText(join(nexusHome, 'links.json'))) ?? '{}');
@@ -382,12 +382,15 @@ export const createDocs = ({
             {
               title: linked.title || linked.sessionId.slice(0, 8),
               // Only ~/.ai docs, whatever another session's record claims (it is opened from here).
-              docs: (linked.docs ?? []).filter(
-                (d) =>
-                  d.kind === 'wrote' &&
-                  d.path.startsWith(`${ai}/`) &&
-                  !d.path.split('/').includes('..'),
-              ),
+              // Redirected first, so the check runs on the path that would be opened.
+              docs: (linked.docs ?? [])
+                .map((d) => ({ ...d, path: normalize(redirect(unalias(d.path), ctx.moves, ai)) }))
+                .filter(
+                  (d) =>
+                    d.kind === 'wrote' &&
+                    d.path.startsWith(`${ai}/`) &&
+                    !d.path.split('/').includes('..'),
+                ),
             },
           ]
         : [],
@@ -423,7 +426,7 @@ export const createDocs = ({
       Promise.all(ids.map((id) => ticketDocs(id, ctx))),
       record.cwd ? repoDocs(record.cwd) : Promise.resolve(null),
       byTicket(ids),
-      linkedDocs(record.sessionId),
+      linkedDocs(record.sessionId, ctx),
     ]);
     const ticket = ticketLists.flat();
     const touched = mergeTouches(

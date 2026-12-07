@@ -341,6 +341,39 @@ describe('after a reorganisation (Knowledge/_meta/moves.json)', () => {
   });
 });
 
+describe('linked sessions after a reorganisation', () => {
+  const ME = '11111111-1111-1111-1111-111111111111';
+  const Y = '22222222-2222-2222-2222-222222222222';
+  const MOVES = '/h/.ai/Knowledge/_meta/moves.json';
+  const run = async (moves: Record<string, string>, path: string) => {
+    const files: Record<string, string> = {
+      '/n/links.json': JSON.stringify({ [ME]: [Y] }),
+      [`/n/sessions/${Y}.json`]: JSON.stringify({
+        sessionId: Y,
+        state: 'thinking',
+        title: 'Sibling',
+        docs: [{ path, kind: 'wrote', at: 1 }],
+      }),
+      [MOVES]: JSON.stringify({ moves }),
+    };
+    const base = probes([]);
+    const p = { ...base, readText: async (f: string) => files[f] ?? base.readText(f) };
+    const docs = createDocs({ home: HOME, nexusHome: '/n', vscode: CODE, probes: p });
+    const groups = await docs.list(record({ sessionId: ME }));
+    return groups.filter((g) => g.title.startsWith('From linked')).flatMap((g) => g.items);
+  };
+
+  it('AC-C6: a linked doc recorded under its old path shows at the moved path', async () => {
+    const items = await run({ docs: 'Knowledge' }, '/h/.ai/docs/nexus/plan.md');
+    expect(items.map((i) => i.path)).toEqual(['/h/.ai/Knowledge/nexus/plan.md']);
+  });
+
+  it('AC-C6: an unsafe move entry is ignored, so a linked doc stays inside ~/.ai', async () => {
+    const items = await run({ 'Knowledge/x': '../../etc' }, '/h/.ai/Knowledge/x/secret.md');
+    expect(items.map((i) => i.path)).toEqual(['/h/.ai/Knowledge/x/secret.md']);
+  });
+});
+
 describe('QA hardening', () => {
   const MOVES = '/h/.ai/Knowledge/_meta/moves.json';
   const movesJson = JSON.stringify({ moves: { 'Knowledge/projects/nexus': 'Knowledge/nexus' } });
