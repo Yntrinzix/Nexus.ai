@@ -209,6 +209,8 @@ export interface IpcDeps {
   openDoc?: (id: string, path: string) => Promise<OpenDocReply>;
   /** "<title> (branch N)" for the next branch of a session. */
   branchName?: (record: SessionRecord) => string;
+  /** Branches get their own git worktree; defaults to on. */
+  worktreeForks?: () => boolean;
   /** The moment of branching; injectable for tests. */
   now?: () => Date;
   /** Saves or clears Archangel's own title for a session. */
@@ -387,6 +389,7 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         record.title,
         at,
         name,
+        deps.worktreeForks?.() ?? true,
       );
       return command ? deps.openCommand(command) : 'invalid';
     },

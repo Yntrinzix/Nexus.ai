@@ -201,6 +201,16 @@ const buildMenus = () => {
     checked: settings.notifyDetails,
     click: (item) => toggleSetting('notifyDetails', item.checked),
   };
+  const worktreeForks: MenuItemConstructorOptions = {
+    label: 'Open Branches in a Worktree',
+    type: 'checkbox',
+    checked: settings.worktreeForks,
+    click: (item) => {
+      settings = { ...settings, worktreeForks: item.checked };
+      saveSettings();
+      buildMenus();
+    },
+  };
   const devTools: MenuItemConstructorOptions[] = app.isPackaged
     ? []
     : [{ label: 'View', submenu: [{ role: 'toggleDevTools' }, { role: 'reload' }] }];
@@ -216,6 +226,7 @@ const buildMenus = () => {
           { label: 'Show Nexus', accelerator: 'Cmd+0', click: showWindow },
           keepOnTop,
           notifyDetails,
+          worktreeForks,
           { type: 'separator' },
           { role: 'hide' },
           { role: 'quit' },
@@ -510,6 +521,7 @@ const handlers = createIpcHandlers({
     log('doc.open', { id, result });
     return result;
   },
+  worktreeForks: () => settings.worktreeForks,
   branchName: (record) =>
     `${record.title || record.sessionId.slice(0, 8)} (branch ${branchesOf(ledger, record.sessionId).length + 1})`,
   parentOf: (id) => {

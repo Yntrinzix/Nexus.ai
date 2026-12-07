@@ -18,6 +18,8 @@ export interface Settings {
   dismissed: Record<string, DismissKey>;
   /** Archangel's own card titles by session id; they win over whatever the agent wrote. */
   titles: Record<string, string>;
+  /** Branches open in their own git worktree (bin/nexus-worktree); off opens them in the parent's folder. */
+  worktreeForks: boolean;
 }
 
 export interface LoadedSettings {
@@ -31,6 +33,7 @@ export const defaultSettings = (): Settings => ({
   notifyDetails: false,
   dismissed: {},
   titles: {},
+  worktreeForks: true,
 });
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -100,6 +103,7 @@ export const parseSettings = (text: string): Settings => {
     ...(bounds ? { bounds } : {}),
     dismissed: parseDismissed(data.dismissed),
     titles: parseTitles(data.titles),
+    worktreeForks: data.worktreeForks !== false,
   };
 };
 

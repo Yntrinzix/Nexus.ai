@@ -657,6 +657,7 @@ describe('branchSession', () => {
   const base = (
     records: SessionRecord[],
     openCommand = vi.fn(async (_c: string) => 'opened' as const),
+    worktreeForks?: () => boolean,
   ) => ({
     openCommand,
     h: createIpcHandlers({
@@ -668,7 +669,20 @@ describe('branchSession', () => {
       openCommand,
       branchName: () => 'Auth (branch 1)',
       now: () => new Date('2026-11-30T03:40:00Z'),
+      ...(worktreeForks ? { worktreeForks } : {}),
     }),
+  });
+
+  // Risk: the opt-out setting is ignored and branches keep landing in new worktrees (or never do).
+  it('opens in a new worktree by default and in the parent folder when the setting is off', async () => {
+    const on = base([rec(ID, { title: 'Auth' })]);
+    await on.h.branchSession(ID);
+    expect(on.openCommand.mock.calls[0]?.[0]).toMatch(
+      /^cd "\$\(~\/\.nexus\/bin\/nexus-worktree '[^']+' 'auth-branch-1' \|\| printf %s '[^']+'\)" && /,
+    );
+    const off = base([rec(ID, { title: 'Auth' })], undefined, () => false);
+    await off.h.branchSession(ID);
+    expect(off.openCommand.mock.calls[0]?.[0]).toMatch(/^cd '[^']+' && NEXUS_PREVIOUS_SESSION=/);
   });
 
   it('opens a branch pinned to now, with no handover and no close offer', async () => {
