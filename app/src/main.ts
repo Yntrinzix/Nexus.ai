@@ -37,13 +37,21 @@ import { loadConfig } from './core/config';
 import { mergeRecords } from './core/discover';
 import { docLinks } from './core/docs';
 import { type SessionFacts, unsavedWarning } from './core/facts';
-import { branchesOf, type Ledger, parseLedger, prune, remember, sameLedger } from './core/lineage';
+import {
+  branchesOf,
+  chainOf,
+  type Ledger,
+  parseLedger,
+  prune,
+  remember,
+  sameLedger,
+} from './core/lineage';
 import type { SessionRecord } from './core/record';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
 import { buildTree, type Links, parseLinks } from './core/tree';
 import { createDiscovery } from './discovery';
-import { createDocs } from './docs';
+import { createDocs, type Family, type FamilyMember } from './docs';
 import { createFacts } from './facts';
 import {
   defaultSettings,
@@ -114,6 +122,28 @@ let ledger: Ledger = {};
 const ledgerFile = () => path.join(config.home, 'lineage.json');
 const savedFile = path.join(config.home, 'saved-sessions.json');
 const sessionDocs = createDocs({ nexusHome: config.home });
+
+/** Ancestors and siblings from the lineage ledger, for the Documents popup. Cousins never count. */
+const familyOf = (record: SessionRecord): Family => {
+  const member = (id: string): FamilyMember => {
+    const live = records.get(id);
+    const entry = ledger[id];
+    return {
+      sessionId: id,
+      agent: live?.agent ?? entry?.agent ?? '',
+      title: live?.title || entry?.title || '',
+      ...(live?.docs ? { docs: live.docs } : {}),
+    };
+  };
+  const parentId = record.previousSessionId ?? ledger[record.sessionId]?.parentId;
+  const parents = parentId ? [parentId, ...chainOf(ledger, parentId)] : [];
+  const siblings = parentId
+    ? Object.entries(ledger)
+        .filter(([id, entry]) => entry.parentId === parentId && id !== record.sessionId)
+        .map(([id]) => id)
+    : [];
+  return { parents: parents.map(member), siblings: siblings.map(member) };
+};
 const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
 let goneIds: ReadonlySet<string> = new Set();
 let seeded = false;
@@ -515,7 +545,8 @@ const handlers = createIpcHandlers({
     return response === 0 ? 'close' : 'keep';
   },
   rename: renameSession,
-  listDocs: async (record) => docLinks(await sessionDocs.list(record), homedir(), Date.now()),
+  listDocs: async (record) =>
+    docLinks(await sessionDocs.list(record, familyOf(record)), homedir(), Date.now()),
   openDoc: async (id, path) => {
     const result = await sessionDocs.open(id, path);
     log('doc.open', { id, result });

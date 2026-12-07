@@ -796,13 +796,16 @@ function DocsAction({
                   <button
                     key={link.path}
                     type="button"
-                    className="doc-link flex flex-col rounded-md px-2 py-1 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                    title={link.path}
+                    className="doc-link flex flex-col rounded-md px-2 py-1 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
+                    title={link.missing ? `${link.path} (no longer on disk)` : link.path}
+                    disabled={link.missing}
                     onClick={() => onOpenDoc(model.id, link.path)}
                   >
                     <span className="flex items-center gap-1.5 text-sm text-foreground">
                       <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{link.name}</span>
+                      <span className={link.missing ? 'truncate line-through' : 'truncate'}>
+                        {link.name}
+                      </span>
                     </span>
                     <span className="truncate pl-5 text-[11px] text-muted-foreground">
                       {link.folder}

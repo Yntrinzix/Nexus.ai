@@ -11,13 +11,21 @@ export type DocKind =
   | 'mentions'
   | 'handover'
   | 'linked'
-  | 'repo';
+  | 'repo'
+  | 'parent'
+  | 'sibling';
 
 export interface DocItem {
   path: string;
   kind: DocKind;
   /** When this session wrote or read it, if known. */
   at?: number;
+  /** Parent or sibling docs: the session it came from. */
+  via?: string;
+  /** Sibling sessions that touched the same file. */
+  also?: readonly string[];
+  /** Listed by a log or ledger but gone from disk (moved without a redirect, or deleted). */
+  missing?: boolean;
 }
 
 export interface DocGroup {
@@ -36,7 +44,22 @@ export interface DocSources {
   /** Docs written by sessions Archangel linked to this one, one group each. */
   linked?: readonly { title: string; docs: readonly { path: string; at: number }[] }[];
   repo: readonly string[];
+  /** Docs of ancestor sessions, nearest ancestor first. */
+  parent?: readonly FamilyDoc[];
+  /** Docs of sibling sessions; only overlapping ones are shown. */
+  sibling?: readonly FamilyDoc[];
+  /** Paths that no longer exist on disk. */
+  missing?: ReadonlySet<string>;
 }
+
+export interface FamilyDoc {
+  path: string;
+  via: string;
+  /** The sibling shares a ticket id with this session, so all its docs count as related. */
+  sameTicket?: boolean;
+}
+
+export const FAMILY_MAX = 20;
 
 const GROUPS: { kind: DocKind; title: string }[] = [
   { kind: 'wrote', title: 'Written by this session' },
@@ -46,6 +69,8 @@ const GROUPS: { kind: DocKind; title: string }[] = [
   { kind: 'named', title: 'Named after the ticket' },
   { kind: 'mentions', title: 'Mentioning the ticket' },
   { kind: 'repo', title: 'Changed in the repo (uncommitted)' },
+  { kind: 'parent', title: 'From the parent chain' },
+  { kind: 'sibling', title: 'Also used by a sibling' },
 ];
 
 export const groupDocs = (sources: DocSources): DocGroup[] => {
@@ -63,15 +88,77 @@ export const groupDocs = (sources: DocSources): DocGroup[] => {
     mentions: take((sources.mentions ?? []).map((path) => ({ path, kind: 'mentions' as const }))),
     linked: [],
     repo: take(sources.repo.map((path) => ({ path, kind: 'repo' as const }))),
+    parent: [],
+    sibling: [],
   };
   const linked = (sources.linked ?? []).flatMap(({ title, docs }) => {
     const items = take(docs.map((d) => ({ path: d.path, kind: 'linked' as const, at: d.at })));
     return items.length ? [{ title: `From linked: ${title}`, items }] : [];
   });
+  const own = new Set(seen);
+  const siblings = sources.sibling ?? [];
+  // A sibling that touched one of this session's own files tags it instead of listing it again.
+  for (const kind of [
+    'wrote',
+    'read',
+    'ticket',
+    'handover',
+    'named',
+    'mentions',
+    'repo',
+  ] as const) {
+    byKind[kind] = byKind[kind].map((item) => {
+      const also = [...new Set(siblings.filter((s) => s.path === item.path).map((s) => s.via))];
+      return also.length ? { ...item, also } : item;
+    });
+  }
+  byKind.parent = take(
+    (sources.parent ?? []).map(({ path, via }) => ({ path, via, kind: 'parent' as const })),
+  ).slice(0, FAMILY_MAX);
+  byKind.sibling = take(
+    siblings
+      .filter((s) => s.sameTicket && !own.has(s.path))
+      .map(({ path, via }) => ({ path, via, kind: 'sibling' as const })),
+  ).slice(0, FAMILY_MAX);
+  const missing = sources.missing;
+  const flag = (items: DocItem[]) =>
+    missing?.size
+      ? items.map((item) => (missing.has(item.path) ? { ...item, missing: true } : item))
+      : items;
   return GROUPS.flatMap(({ kind, title }) => [
-    ...(byKind[kind].length ? [{ title, items: byKind[kind] }] : []),
-    ...(kind === 'mentions' ? linked : []),
+    ...(byKind[kind].length ? [{ title, items: flag(byKind[kind]) }] : []),
+    ...(kind === 'mentions' ? linked.map((group) => ({ ...group, items: flag(group.items) })) : []),
   ]);
+};
+
+/** `Knowledge/_meta/moves.json`: old → new paths relative to ~/.ai, from a reorganisation. */
+export const parseMoves = (text: string): ReadonlyMap<string, string> => {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return new Map();
+  }
+  const moves = (data as { moves?: unknown } | null)?.moves;
+  if (typeof moves !== 'object' || moves === null) return new Map();
+  const safe = (p: unknown): p is string =>
+    typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.split('/').includes('..');
+  return new Map(
+    Object.entries(moves).filter(
+      (pair): pair is [string, string] => safe(pair[0]) && safe(pair[1]),
+    ),
+  );
+};
+
+/** Where an old `~/.ai` path lives now: the longest moved prefix wins. Unmoved paths come back as-is. */
+export const redirect = (path: string, moves: ReadonlyMap<string, string>, ai: string): string => {
+  if (!path.startsWith(`${ai}/`) || moves.size === 0) return path;
+  const rel = path.slice(ai.length + 1);
+  let best = '';
+  for (const from of moves.keys()) {
+    if ((rel === from || rel.startsWith(`${from}/`)) && from.length > best.length) best = from;
+  }
+  return best ? `${ai}/${moves.get(best)}${rel.slice(best.length)}` : path;
 };
 
 /** `docs: [~/.ai/docs/x.md, …]` from a progress.md frontmatter, with `~` expanded. */
@@ -107,8 +194,9 @@ export interface DocLink {
   name: string;
   /** Folder with the home directory shown as `~`. */
   folder: string;
-  /** "wrote 4m ago" / "read 1h ago" for this session's own docs, else ''. */
+  /** "wrote 4m ago" / "read 1h ago" for this session's own docs, "from: X" for family, else ''. */
   note: string;
+  missing?: boolean;
 }
 
 export interface DocLinkGroup {
@@ -127,9 +215,18 @@ const ago = (ms: number) => {
 export const docLinks = (groups: readonly DocGroup[], home: string, now: number): DocLinkGroup[] =>
   groups.map(({ title, items }) => ({
     title,
-    links: items.map(({ path, kind, at }) => {
+    links: items.map(({ path, kind, at, via, also, missing }) => {
       const slash = path.lastIndexOf('/');
       const folder = path.slice(0, slash);
+      const notes = [
+        at !== undefined && (kind === 'wrote' || kind === 'read' || kind === 'linked')
+          ? `${kind === 'linked' ? 'wrote' : kind} ${ago(now - at)}`
+          : '',
+        via && kind === 'parent' ? `from: ${via}` : '',
+        via && kind === 'sibling' ? `also used by: ${via}` : '',
+        also?.length ? `also used by: ${also.join(', ')}` : '',
+        missing ? 'moved or missing' : '',
+      ].filter(Boolean);
       return {
         path,
         name: path.slice(slash + 1),
@@ -139,10 +236,8 @@ export const docLinks = (groups: readonly DocGroup[], home: string, now: number)
             : folder.startsWith(`${home}/`)
               ? `~${folder.slice(home.length)}`
               : folder,
-        note:
-          at !== undefined && (kind === 'wrote' || kind === 'read' || kind === 'linked')
-            ? `${kind === 'linked' ? 'wrote' : kind} ${ago(now - at)}`
-            : '',
+        note: notes.join(' · '),
+        ...(missing ? { missing: true } : {}),
       };
     }),
   }));
