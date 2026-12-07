@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RowView } from './board';
 import type { Ledger, LineageEntry } from './lineage';
-import { buildTree, hideInactive, inactiveCounts } from './tree';
+import { buildTree, hideInactive, inactiveCounts, linkGroups, parseLinks, viewOf } from './tree';
 
 const row = (id: string, over: Partial<RowView> = {}) =>
   ({ id, agent: 'cortex', label: `live-${id}`, gone: false, parent: null, ...over }) as RowView;
@@ -147,5 +147,95 @@ describe('buildTree', () => {
     expect(order([row('kid'), row('fresh'), row('mid')])).toEqual(first);
     const edges = (rows: RowView[]) => buildTree(ledger, rows).edges.map((e) => e.id);
     expect(edges([row('mid'), row('kid')])).toEqual(edges([row('kid'), row('mid')]));
+  });
+});
+
+describe('link edges', () => {
+  const linkIds = (graph: ReturnType<typeof buildTree>) =>
+    graph.edges.filter((e) => e.kind === 'link').map((e) => e.id);
+
+  it('one edge per linked pair, however links.json lists it', () => {
+    const graph = buildTree({}, [row('a'), row('b')], null, { a: ['b'], b: ['a'] });
+    expect(graph.edges).toEqual([{ id: 'a~b', source: 'a', target: 'b', kind: 'link' }]);
+  });
+
+  it('links never pull sessions onto the tree, and self-links are ignored', () => {
+    const graph = buildTree({}, [row('a')], null, { a: ['a', 'gone'], gone: ['a'] });
+    expect(ids(graph)).toEqual(['a']);
+    expect(graph.edges).toEqual([]);
+  });
+
+  it('a link to a closed node already in a family is drawn', () => {
+    const graph = buildTree({ p: entry(), c: entry('p') }, [row('c'), row('x')], null, {
+      x: ['p'],
+      p: ['x'],
+    });
+    expect(linkIds(graph)).toEqual(['p~x']);
+  });
+
+  it('hiding inactive drops links to hidden nodes and keeps the rest', () => {
+    const graph = buildTree({ p: entry(), c: entry('p') }, [row('c'), row('x')], null, {
+      x: ['p', 'c'],
+    });
+    expect(linkIds(graph).sort()).toEqual(['c~x', 'p~x']);
+    const shown = hideInactive(graph, new Set(['c']));
+    expect(linkIds(shown)).toEqual(['c~x']);
+    expect(shown.edges.filter((e) => e.kind !== 'link')).toEqual([]);
+  });
+
+  it('a link edge never stands in as a parent edge when bridging', () => {
+    const graph = buildTree(
+      { g: entry(), p: entry('g'), c: entry('p') },
+      [row('g'), row('c')],
+      null,
+      {
+        g: ['c'],
+      },
+    );
+    const shown = hideInactive(graph, new Set(['c', 'g']));
+    expect(shown.edges.map((e) => [e.id, e.kind, e.bridged ?? false])).toEqual(
+      expect.arrayContaining([
+        ['g>c', 'continue', true],
+        ['c~g', 'link', false],
+      ]),
+    );
+  });
+
+  it('viewOf: both views keep every node; each draws only its own lines', () => {
+    const graph = buildTree(
+      { p: entry(), b: entry('p', 'branch') },
+      [row('p'), row('b'), row('x'), row('lone')],
+      null,
+      { x: ['p'] },
+    );
+    const branches = viewOf(graph, 'branches');
+    expect(branches.nodes.map((n) => n.id).sort()).toEqual(['b', 'lone', 'p', 'x']);
+    expect(branches.edges.map((e) => e.kind)).toEqual(['branch']);
+    const linked = viewOf(graph, 'linked');
+    expect(linked.nodes.map((n) => n.id).sort()).toEqual(['b', 'lone', 'p', 'x']);
+    expect(linked.edges.map((e) => e.id)).toEqual(['p~x']);
+  });
+
+  it('linkGroups: sessions joined directly or through each other share one set, in node order', () => {
+    const graph = buildTree(
+      {},
+      ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => row(id)),
+      null,
+      {
+        c: ['a'],
+        a: ['b'],
+        e: ['d'],
+      },
+    );
+    expect(linkGroups(graph)).toEqual([
+      ['a', 'b', 'c'],
+      ['d', 'e'],
+    ]);
+    expect(linkGroups(buildTree({}, [row('a')]))).toEqual([]);
+  });
+
+  it('parseLinks keeps only string lists', () => {
+    expect(parseLinks('{"a":["b",1],"c":"d"}')).toEqual({ a: ['b'] });
+    expect(parseLinks('[]')).toEqual({});
   });
 });

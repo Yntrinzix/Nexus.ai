@@ -107,3 +107,43 @@ class Links(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkLimit(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"NEXUS_HOME": self.tmp.name})
+        self.env.start()
+        self.others = ["peer-0000000%d" % i for i in range(6)]
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_a_session_takes_up_to_four_links_and_refuses_a_fifth(self):
+        for other in self.others[:4]:
+            store.link(ME, other)
+        with self.assertRaisesRegex(ValueError, "this session already has 4 links"):
+            store.link(ME, self.others[4])
+        self.assertEqual(store.linked(ME), sorted(self.others[:4]))
+        self.assertEqual(store.linked(self.others[4]), [])
+
+    def test_the_limit_applies_to_the_other_side_too(self):
+        for other in self.others[:4]:
+            store.link(Y, other)
+        with self.assertRaisesRegex(ValueError, "that session already has 4 links"):
+            store.link(ME, Y)
+        self.assertEqual(store.linked(ME), [])
+
+    def test_relinking_an_existing_pair_at_the_limit_is_fine(self):
+        for other in self.others[:4]:
+            store.link(ME, other)
+        store.link(ME, self.others[0])
+        self.assertEqual(len(store.linked(ME)), 4)
+
+    def test_unlinking_frees_a_slot(self):
+        for other in self.others[:4]:
+            store.link(ME, other)
+        store.unlink(ME, self.others[0])
+        store.link(ME, self.others[4])
+        self.assertIn(self.others[4], store.linked(ME))

@@ -773,6 +773,28 @@ describe('renderer', () => {
       expect(api.focusSession).toHaveBeenCalledWith('c');
     });
 
+    it('Branches and Linked are exclusive views that keep every card, and the pick is remembered', async () => {
+      localStorage.setItem('nexus.tree.shown', '["c"]');
+      localStorage.removeItem('nexus.tree.mode');
+      const { send } = await setup();
+      await send(treePush());
+      fireEvent.click(tab('Tree'));
+      const toggle = (name: string) =>
+        screen.getByRole('button', { name: new RegExp(`^${name}$`) });
+      expect(toggle('Branches').getAttribute('aria-pressed')).toBe('true');
+      expect(toggle('Linked').getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(toggle('Linked'));
+      expect(toggle('Linked').getAttribute('aria-pressed')).toBe('true');
+      expect(toggle('Branches').getAttribute('aria-pressed')).toBe('false');
+      expect(node('c')).not.toBeNull();
+      expect(node('p')).not.toBeNull();
+      expect(localStorage.getItem('nexus.tree.mode')).toBe('linked');
+      fireEvent.click(toggle('Branches'));
+      expect(toggle('Branches').getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('nexus.tree.mode')).toBe('branches');
+      localStorage.removeItem('nexus.tree.mode');
+    });
+
     it('AC15: Branch and Copy resume on a tree card call the same actions as the Sessions tab', async () => {
       localStorage.setItem('nexus.tree.shown', '["c"]');
       const { api, send } = await setup();

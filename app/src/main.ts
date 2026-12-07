@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { appendFile, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -41,7 +41,7 @@ import { branchesOf, type Ledger, parseLedger, prune, remember, sameLedger } fro
 import type { SessionRecord } from './core/record';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
-import { buildTree } from './core/tree';
+import { buildTree, type Links, parseLinks } from './core/tree';
 import { createDiscovery } from './discovery';
 import { createDocs } from './docs';
 import { createFacts } from './facts';
@@ -250,7 +250,7 @@ const render = () => {
     overlord,
     permission: adapter.permission,
     settings: settingsView(),
-    tree: buildTree(ledger, rows, overlord),
+    tree: buildTree(ledger, rows, overlord, currentLinks()),
   };
   win?.webContents.send(CH.sessions, push);
 };
@@ -331,6 +331,21 @@ const observe = (initial: boolean) => {
     { initial },
   );
   for (const id of scheduler.closeIds()) closeNotification(id, 'left-needs-you');
+};
+
+const linksFile = () => path.join(config.home, 'links.json');
+let links: { mtimeMs: number; table: Links } = { mtimeMs: -1, table: {} };
+
+/** Re-read links.json only when it changed; a missing or bad file means no links. */
+const currentLinks = (): Links => {
+  try {
+    const { mtimeMs } = statSync(linksFile());
+    if (mtimeMs !== links.mtimeMs)
+      links = { mtimeMs, table: parseLinks(readFileSync(linksFile(), 'utf8')) };
+  } catch {
+    links = { mtimeMs: -1, table: {} };
+  }
+  return links.table;
 };
 
 const loadLedger = () => {

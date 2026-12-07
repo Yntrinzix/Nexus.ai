@@ -1,28 +1,47 @@
 import { graphlib, layout } from '@dagrejs/dagre';
 import {
   Background,
+  BaseEdge,
+  ConnectionMode,
   type Edge,
+  type EdgeProps,
   Handle,
   type Node,
   type NodeChangeset,
   type NodeProps,
   Position,
   ReactFlow,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import { RotateCcw } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { hideInactive, inactiveCounts, type TreeGraph, type TreeNode } from '../core/tree';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  hideInactive,
+  inactiveCounts,
+  linkGroups,
+  type TreeGraph,
+  type TreeMode,
+  type TreeNode,
+  viewOf,
+} from '../core/tree';
 import { AGENT_NAME, type RowModel } from '../view';
 import { Button } from './components/ui/button';
 import { SessionCard, type SessionCardProps } from './session-card';
 
 export const TREE_EMPTY_TEXT = 'No sessions to draw yet';
+const MODE_KEY = 'nexus.tree.mode';
+
+const savedMode = (): TreeMode =>
+  globalThis.localStorage?.getItem(MODE_KEY) === 'linked' ? 'linked' : 'branches';
 
 const CARD_W = 340;
 /** Until React Flow measures a node, dagre lays it out at this size. */
 const GUESS = { live: { width: CARD_W, height: 260 }, closed: { width: 232, height: 76 } };
-/** Violet branch, amber handover: same hues as the board's tones. */
-export const EDGE_COLOUR = { branch: '#a78bfa', continue: '#f59e0b' } as const;
+/** Violet branch, amber handover, green link (the "done" green): same hues as the board's tones. */
+export const EDGE_COLOUR = { branch: '#a78bfa', continue: '#f59e0b', link: '#34d399' } as const;
+const DASH = '6 5';
+const FIT = { padding: 0.12, maxZoom: 1 };
+const REFIT_MS = 1500;
 
 export type CardHandlers = Omit<SessionCardProps, 'model' | 'inactive'>;
 
@@ -32,6 +51,8 @@ interface NodeData extends Record<string, unknown> {
   handlers: CardHandlers;
   inactive: SessionCardProps['inactive'];
   onOpen: (id: string) => void;
+  /** Linked view: the centre of this card's hub, set by the layout. */
+  hub?: { x: number; y: number };
 }
 
 type FlowNode = Node<NodeData>;
@@ -41,12 +62,15 @@ const sizeOf = (node: FlowNode) =>
     ? { width: node.measured.width, height: node.measured.height }
     : GUESS[node.data.node.live ? 'live' : 'closed'];
 
-/** Top-down positions from dagre, at each node's measured size; separate trees sit side by side. */
-export const layoutTree = (nodes: readonly FlowNode[], graph: TreeGraph): FlowNode[] => {
+const GAP = 32;
+
+/** Dagre positions at each node's measured size: family trees top-down, side by side. */
+const layoutBranches = (nodes: readonly FlowNode[], graph: TreeGraph): FlowNode[] => {
   const g = new graphlib.Graph();
-  g.setGraph({ rankdir: 'TB', nodesep: 32, ranksep: 64, marginx: 16, marginy: 16 });
+  g.setGraph({ rankdir: 'TB', nodesep: GAP, ranksep: 64, marginx: 16, marginy: 16 });
   g.setDefaultEdgeLabel(() => ({}));
-  for (const node of nodes) g.setNode(node.id, sizeOf(node));
+  // A copy: dagre writes x/y onto the label, and unmeasured nodes share one GUESS size.
+  for (const node of nodes) g.setNode(node.id, { ...sizeOf(node) });
   for (const edge of graph.edges) g.setEdge(edge.source, edge.target);
   layout(g);
   return nodes.map((node) => {
@@ -55,6 +79,181 @@ export const layoutTree = (nodes: readonly FlowNode[], graph: TreeGraph): FlowNo
     return { ...node, position: { x: x - width / 2, y: y - height / 2 } };
   });
 };
+
+/** Distance from a w×h card's centre to its edge, heading out at `angle`. */
+export const borderDistance = (width: number, height: number, angle: number) => {
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  return Math.min(
+    cos > 1e-9 ? width / 2 / cos : Number.POSITIVE_INFINITY,
+    sin > 1e-9 ? height / 2 / sin : Number.POSITIVE_INFINITY,
+  );
+};
+
+const SPOKE = 72;
+
+/**
+ * One linked set around a hub at (0, 0): evenly spaced angles, and each card pushed out so the
+ * spoke from the hub to its edge has the same length. The spoke grows until no two cards touch.
+ */
+const ring = (sizes: readonly { width: number; height: number }[]) => {
+  const n = sizes.length;
+  // Pairs sit level; larger sets start at the top, so they read symmetric left to right.
+  const start = n === 2 ? Math.PI : -Math.PI / 2;
+  const angles = sizes.map((_, i) => start + (2 * Math.PI * i) / n);
+  const place = (spoke: number) =>
+    sizes.map((size, i) => {
+      const angle = angles[i] as number;
+      const out = spoke + borderDistance(size.width, size.height, angle);
+      return {
+        x: out * Math.cos(angle) - size.width / 2,
+        y: out * Math.sin(angle) - size.height / 2,
+        ...size,
+      };
+    });
+  const clear = (boxes: ReturnType<typeof place>) =>
+    boxes.every((a, i) =>
+      boxes.every(
+        (b, j) =>
+          j <= i ||
+          a.x + a.width + GAP <= b.x ||
+          b.x + b.width + GAP <= a.x ||
+          a.y + a.height + GAP <= b.y ||
+          b.y + b.height + GAP <= a.y,
+      ),
+    );
+  let spoke = SPOKE;
+  let boxes = place(spoke);
+  while (!clear(boxes) && spoke < 4000) {
+    spoke += 8;
+    boxes = place(spoke);
+  }
+  return boxes;
+};
+
+/** Linked sets left to right, each a ring of equal spokes round its hub; unlinked cards below. */
+const layoutLinked = (nodes: readonly FlowNode[], graph: TreeGraph): FlowNode[] => {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const at = new Map<string, { x: number; y: number }>();
+  const hubOf = new Map<string, { x: number; y: number }>();
+  let left = 16;
+  let bottom = 16;
+  for (const linked of linkGroups(graph)) {
+    // A card can trail the graph by one push; lay out only the ones that exist yet.
+    const group = linked.filter((id) => byId.has(id));
+    if (group.length === 0) continue;
+    const sizes = group.map((id) => sizeOf(byId.get(id) as FlowNode));
+    const boxes =
+      group.length === 1
+        ? [{ x: 0, y: 0, ...(sizes[0] as { width: number; height: number }) }]
+        : ring(sizes);
+    const dx = left - Math.min(...boxes.map((box) => box.x));
+    const dy = 16 - Math.min(...boxes.map((box) => box.y));
+    group.forEach((id, i) => {
+      const box = boxes[i] as { x: number; y: number };
+      at.set(id, { x: Math.round(box.x + dx), y: Math.round(box.y + dy) });
+      if (group.length > 1) hubOf.set(id, { x: Math.round(dx), y: Math.round(dy) });
+    });
+    left = Math.max(...boxes.map((box) => box.x + box.width)) + dx + GAP * 3;
+    bottom = Math.max(bottom, Math.max(...boxes.map((box) => box.y + box.height)) + dy + GAP * 2);
+  }
+  const loose = nodes.filter((node) => !at.has(node.id));
+  const cols = Math.max(3, Math.round(Math.sqrt(loose.length)));
+  let rowTop = bottom;
+  for (let start = 0; start < loose.length; start += cols) {
+    const row = loose.slice(start, start + cols);
+    let x = 16;
+    for (const node of row) {
+      at.set(node.id, { x, y: rowTop });
+      x += sizeOf(node).width + GAP;
+    }
+    rowTop += Math.max(...row.map((node) => sizeOf(node).height)) + GAP;
+  }
+  return nodes.map((node) => {
+    const hub = hubOf.get(node.id);
+    const { hub: _old, ...data } = node.data;
+    return {
+      ...node,
+      position: at.get(node.id) ?? { x: 16, y: 16 },
+      data: hub ? { ...data, hub } : data,
+    } as FlowNode;
+  });
+};
+
+export const layoutTree = (
+  nodes: readonly FlowNode[],
+  graph: TreeGraph,
+  mode: TreeMode = 'branches',
+): FlowNode[] => (mode === 'linked' ? layoutLinked(nodes, graph) : layoutBranches(nodes, graph));
+
+/** The hub of each linked set with two or more cards on show, where the layout put it. */
+export const hubsOf = (nodes: readonly FlowNode[], groups: readonly string[][]) => {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return groups.flatMap((group, i) => {
+    const members = group.map((id) => byId.get(id)).filter((node) => node !== undefined);
+    const hub = members[0]?.data.hub;
+    // One card on its own has nothing to join; a hub would sit on top of it.
+    if (members.length < 2 || !hub) return [];
+    return [{ id: `hub:${i}`, members: group, ...hub }];
+  });
+};
+
+/** Where a spoke from the hub meets a card's edge, on the line to the card's centre. */
+export const spokeEnd = (
+  hub: { x: number; y: number },
+  card: { x: number; y: number; width: number; height: number },
+) => {
+  const cx = card.x + card.width / 2;
+  const cy = card.y + card.height / 2;
+  const angle = Math.atan2(cy - hub.y, cx - hub.x);
+  const out = Math.hypot(cx - hub.x, cy - hub.y) - borderDistance(card.width, card.height, angle);
+  return { x: hub.x + out * Math.cos(angle), y: hub.y + out * Math.sin(angle) };
+};
+
+/** A straight spoke drawn from its own endpoints, so it aims at the card's centre, not a handle. */
+function SpokeEdge({
+  id,
+  data,
+  style,
+}: EdgeProps<Edge<{ from: { x: number; y: number }; to: { x: number; y: number } }>>) {
+  if (!data) return null;
+  return (
+    <BaseEdge
+      id={id}
+      path={`M ${data.from.x},${data.from.y} L ${data.to.x},${data.to.y}`}
+      style={style}
+    />
+  );
+}
+
+const edgeTypes = { spoke: SpokeEdge };
+
+/**
+ * The card handle facing a point dx, dy away from the card's centre. Upward lines use `hub-top`,
+ * a source handle: `top` only takes family lines coming in, and React Flow drops edges from it.
+ */
+export const handleToward = (dx: number, dy: number) =>
+  Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'hub-top' : 'bottom';
+
+const HUB = 14;
+
+function HubNode() {
+  return (
+    <div
+      className="rounded-full border-2 bg-card"
+      style={{ width: HUB, height: HUB, borderColor: EDGE_COLOUR.link }}
+      title="Linked sessions"
+    >
+      <Handle
+        id="hub"
+        type="target"
+        position={Position.Top}
+        className="!top-1/2 !left-1/2 !opacity-0"
+        isConnectable={false}
+      />
+    </div>
+  );
+}
 
 function ClosedNode({ node, onOpen }: { node: TreeNode; onOpen: (id: string) => void }) {
   const agent = AGENT_NAME[node.agent] ?? (node.agent || 'Agent');
@@ -87,7 +286,30 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
   const { node, model, handlers, inactive, onOpen } = data;
   return (
     <div data-node={node.id} data-live={node.live} className="cursor-default">
-      <Handle type="target" position={Position.Top} className="!opacity-0" isConnectable={false} />
+      <Handle
+        id="top"
+        type="target"
+        position={Position.Top}
+        className="!opacity-0"
+        isConnectable={false}
+      />
+      {/* Hub lines leave the side facing the hub, so they never cross a card's face. */}
+      {(
+        [
+          ['left', Position.Left],
+          ['right', Position.Right],
+          ['hub-top', Position.Top],
+        ] as const
+      ).map(([id, position]) => (
+        <Handle
+          key={id}
+          id={id}
+          type="source"
+          position={position}
+          className="!opacity-0"
+          isConnectable={false}
+        />
+      ))}
       {model ? (
         // One-line titles keep tree cards compact; the full title is on hover.
         <div
@@ -105,6 +327,7 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
         <ClosedNode node={node} onOpen={onOpen} />
       )}
       <Handle
+        id="bottom"
         type="source"
         position={Position.Bottom}
         className="!opacity-0"
@@ -114,7 +337,7 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
   );
 }
 
-const nodeTypes = { session: SessionNode };
+const nodeTypes = { session: SessionNode, hub: HubNode };
 
 export function TreeView({
   graph,
@@ -133,8 +356,25 @@ export function TreeView({
   onToggleInactive: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
-  const shown = useMemo(() => hideInactive(graph, hidden), [graph, hidden]);
+  const [mode, setMode] = useState<TreeMode>(savedMode);
+  const shown = useMemo(() => viewOf(hideInactive(graph, hidden), mode), [graph, hidden, mode]);
   const counts = useMemo(() => inactiveCounts(graph), [graph]);
+  // fitView runs before cards report their real size; refit as sizes land, but only just after
+  // a view opens, so a later push never pulls the canvas away from where Archangel panned it.
+  const flow = useRef<ReactFlowInstance<FlowNode> | null>(null);
+  const openedAt = useRef(Date.now());
+  const fitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const refit = () => {
+    if (Date.now() - openedAt.current > REFIT_MS) return;
+    clearTimeout(fitTimer.current);
+    fitTimer.current = setTimeout(() => void flow.current?.fitView(FIT), 50);
+  };
+  useEffect(() => () => clearTimeout(fitTimer.current), []);
+  const pick = (next: TreeMode) => {
+    openedAt.current = Date.now();
+    setMode(next);
+    globalThis.localStorage?.setItem(MODE_KEY, next);
+  };
   const [nodes, setNodes] = useState<FlowNode[]>([]);
   // App rebuilds its callbacks every render; nodes keep stable wrappers that call the latest ones.
   const latest = useRef({ handlers, onOpen, onToggleInactive });
@@ -185,64 +425,178 @@ export function TreeView({
           style: { pointerEvents: 'all' },
         };
       });
-      return layoutTree(next, shown);
+      return layoutTree(next, shown, mode);
     });
-  }, [shown, models, hidden, counts, stable]);
+  }, [shown, models, hidden, counts, stable, mode]);
 
   const onNodesChange = (changes: NodeChangeset<FlowNode>) =>
     setNodes((current) => {
       const next = changes.applyTo(current);
-      return changes.toArray().some((change) => change.type === 'dimensions')
-        ? layoutTree(next, shown)
-        : next;
+      if (!changes.toArray().some((change) => change.type === 'dimensions')) return next;
+      refit();
+      return layoutTree(next, shown, mode);
     });
+
+  const hubs = useMemo(
+    () => (mode === 'linked' ? hubsOf(nodes, linkGroups(shown)) : []),
+    [mode, nodes, shown],
+  );
+  // Fixed size and a declared centre handle, so React Flow can draw hub lines without measuring
+  // the dot first; memoised so the dot keeps its identity until the layout really moves.
+  const hubNodes = useMemo(
+    () =>
+      hubs.map(
+        (hub): Node => ({
+          id: hub.id,
+          type: 'hub',
+          position: { x: hub.x - HUB / 2, y: hub.y - HUB / 2 },
+          width: HUB,
+          height: HUB,
+          measured: { width: HUB, height: HUB },
+          handles: [
+            {
+              id: 'hub',
+              type: 'target',
+              position: Position.Top,
+              x: HUB / 2,
+              y: HUB / 2,
+              width: 1,
+              height: 1,
+            },
+          ],
+          data: {},
+          draggable: false,
+          connectable: false,
+          selectable: false,
+        }),
+      ),
+    [hubs],
+  );
 
   if (graph.nodes.length === 0)
     return <p className="py-16 text-center text-sm text-muted-foreground">{TREE_EMPTY_TEXT}</p>;
 
-  const edges: Edge[] = shown.edges.map((edge) => ({
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    type: 'smoothstep',
-    style: {
-      stroke: EDGE_COLOUR[edge.kind],
-      strokeWidth: 2,
-      ...(edge.bridged ? { strokeDasharray: '6 5' } : {}),
-    },
-    data: { kind: edge.kind, bridged: edge.bridged ?? false },
-  }));
+  const style = (kind: keyof typeof EDGE_COLOUR, dashed: boolean) => ({
+    stroke: EDGE_COLOUR[kind],
+    strokeWidth: 2,
+    ...(dashed ? { strokeDasharray: DASH } : {}),
+  });
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const edges: Edge[] =
+    mode === 'linked'
+      ? hubs.flatMap((hub) =>
+          hub.members.flatMap((id) => {
+            const card = byId.get(id);
+            if (!card) return [];
+            const size = sizeOf(card);
+            const box = { ...card.position, ...size };
+            const side = handleToward(
+              hub.x - (box.x + size.width / 2),
+              hub.y - (box.y + size.height / 2),
+            );
+            return [
+              {
+                id: `${id}~${hub.id}`,
+                source: id,
+                sourceHandle: side,
+                target: hub.id,
+                targetHandle: 'hub',
+                type: 'spoke',
+                style: style('link', true),
+                data: {
+                  kind: 'link',
+                  bridged: false,
+                  from: { x: hub.x, y: hub.y },
+                  to: spokeEnd(hub, box),
+                },
+              },
+            ];
+          }),
+        )
+      : shown.edges.map((edge) => ({
+          id: edge.id,
+          source: edge.source,
+          sourceHandle: 'bottom',
+          target: edge.target,
+          type: 'smoothstep',
+          style: style(edge.kind, edge.bridged ?? false),
+          data: { kind: edge.kind, bridged: edge.bridged ?? false },
+        }));
 
   return (
     <div className="tree relative h-[calc(100vh-12rem)] min-h-80 rounded-xl border border-border/60 [--xy-background-color:transparent] [color-scheme:dark]">
       <ReactFlow
-        nodes={nodes}
+        // Each view has its own layout, so a switch remounts and fits it afresh.
+        key={mode}
+        // Hubs ride along as nodes; onNodesChange only ever applies to the session cards.
+        nodes={[...nodes, ...(hubNodes as unknown as FlowNode[])]}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
+        onInit={(instance) => {
+          flow.current = instance;
+        }}
         fitView
-        fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
+        fitViewOptions={FIT}
         minZoom={0.2}
         nodesConnectable={false}
+        // Hub lines end on the hub's handle from a card's source handle; loose mode joins them.
+        connectionMode={ConnectionMode.Loose}
         elementsSelectable={false}
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={20} size={1} />
       </ReactFlow>
-      <div className="absolute top-2 left-2 flex gap-3 rounded-md bg-card/80 px-2 py-1 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <span className="h-0.5 w-4" style={{ background: EDGE_COLOUR.branch }} />
-          Branch
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-0.5 w-4" style={{ background: EDGE_COLOUR.continue }} />
-          Handover
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-0 w-4 border-t-2 border-dashed border-muted-foreground" />
-          Hidden between
-        </span>
+      <div className="absolute top-2 left-2 flex items-center gap-2 rounded-md bg-card/80 px-2 py-1 text-xs text-muted-foreground">
+        <EdgeToggle
+          label="Branches"
+          pressed={mode === 'branches'}
+          onClick={() => pick('branches')}
+          title="Family tree: branch (violet) and handover (amber) lines; dashed where closed sessions are hidden"
+        >
+          <span className="h-0.5 w-2" style={{ background: EDGE_COLOUR.branch }} />
+          <span className="h-0.5 w-2" style={{ background: EDGE_COLOUR.continue }} />
+        </EdgeToggle>
+        <EdgeToggle
+          label="Linked"
+          pressed={mode === 'linked'}
+          onClick={() => pick('linked')}
+          title="Every session, laid out by its links (dashed green)"
+        >
+          <span
+            className="h-0 w-4 border-t-2 border-dashed"
+            style={{ borderColor: EDGE_COLOUR.link }}
+          />
+        </EdgeToggle>
       </div>
     </div>
+  );
+}
+
+function EdgeToggle({
+  label,
+  pressed,
+  onClick,
+  title,
+  children,
+}: {
+  label: string;
+  pressed: boolean;
+  onClick: () => void;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      title={title}
+      onClick={onClick}
+      className={`flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-opacity hover:bg-muted/60 ${pressed ? 'text-foreground' : 'opacity-40'}`}
+    >
+      <span className="flex items-center">{children}</span>
+      {label}
+    </button>
   );
 }

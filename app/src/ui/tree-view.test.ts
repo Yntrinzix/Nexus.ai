@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'vitest';
+import type { TreeGraph } from '../core/tree';
+import { borderDistance, handleToward, hubsOf, layoutTree, spokeEnd } from './tree-view';
+
+const flow = (id: string) =>
+  ({
+    id,
+    position: { x: 0, y: 0 },
+    data: { node: { id, label: id, agent: 'cortex', live: false } },
+  }) as unknown as Parameters<typeof layoutTree>[0][number];
+
+const link = (a: string, b: string) => ({
+  id: `${a}~${b}`,
+  source: a,
+  target: b,
+  kind: 'link' as const,
+});
+const graphOf = (ids: string[], edges: TreeGraph['edges']): TreeGraph => ({
+  nodes: ids.map((id) => ({ id, label: id, agent: 'cortex', live: true })),
+  edges,
+});
+// Closed-node guess size, which unmeasured test nodes use.
+const W = 232;
+const H = 76;
+type Placed = ReturnType<typeof layoutTree>;
+const pos = (placed: Placed, id: string) =>
+  (placed.find((p) => p.id === id) as Placed[number]).position;
+
+const noOverlaps = (placed: Placed) => {
+  for (let i = 0; i < placed.length; i++)
+    for (let j = i + 1; j < placed.length; j++) {
+      const a = placed[i]?.position as { x: number; y: number };
+      const b = placed[j]?.position as { x: number; y: number };
+      expect(
+        Math.abs(a.x - b.x) < W && Math.abs(a.y - b.y) < H,
+        `${placed[i]?.id} vs ${placed[j]?.id}`,
+      ).toBe(false);
+    }
+};
+
+/** Each card's spoke length and angle from its hub, as drawn. */
+const spokes = (placed: Placed, ids: string[]) => {
+  const [hub] = hubsOf(placed, [ids]);
+  if (!hub) throw new Error('no hub');
+  return ids.map((id) => {
+    const at = pos(placed, id);
+    const end = spokeEnd(hub, { ...at, width: W, height: H });
+    return {
+      length: Math.hypot(end.x - hub.x, end.y - hub.y),
+      angle: Math.atan2(at.y + H / 2 - hub.y, at.x + W / 2 - hub.x),
+    };
+  });
+};
+
+const equalAndEven = (ring: ReturnType<typeof spokes>) => {
+  // Positions snap to whole pixels, so allow a pixel or so.
+  for (const spoke of ring)
+    expect(Math.abs(spoke.length - (ring[0]?.length as number))).toBeLessThan(1.5);
+  const sorted = ring.map((spoke) => spoke.angle).sort((a, b) => a - b);
+  sorted.forEach((angle, i) => {
+    const next =
+      i + 1 < sorted.length ? (sorted[i + 1] as number) : (sorted[0] as number) + 2 * Math.PI;
+    expect(next - angle).toBeCloseTo((2 * Math.PI) / sorted.length, 1);
+  });
+};
+
+describe('layoutTree', () => {
+  it('Branches lays family out top-down', () => {
+    const placed = layoutTree(
+      ['a', 'b'].map(flow),
+      graphOf(['a', 'b'], [{ id: 'a>b', source: 'a', target: 'b', kind: 'branch' }]),
+    );
+    expect(pos(placed, 'b').y).toBeGreaterThan(pos(placed, 'a').y);
+  });
+
+  it('Linked: a triangle and a pair get equal spokes at even angles; loose cards go below', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'x', 'y'];
+    const graph = graphOf(ids, [link('a', 'b'), link('b', 'c'), link('a', 'c'), link('d', 'e')]);
+    const placed = layoutTree(ids.map(flow), graph, 'linked');
+    noOverlaps(placed);
+    equalAndEven(spokes(placed, ['a', 'b', 'c']));
+    equalAndEven(spokes(placed, ['d', 'e']));
+    expect(pos(placed, 'd').y).toBe(pos(placed, 'e').y);
+    const lowest = Math.max(...['a', 'b', 'c', 'd', 'e'].map((id) => pos(placed, id).y));
+    expect(pos(placed, 'x').y).toBeGreaterThan(lowest + H);
+    expect(pos(placed, 'x').y).toBe(pos(placed, 'y').y);
+    expect(
+      hubsOf(placed, [
+        ['a', 'b', 'c'],
+        ['d', 'e'],
+      ]).map((h) => h.id),
+    ).toEqual(['hub:0', 'hub:1']);
+  });
+
+  it.each([2, 3, 4, 5, 6, 7, 8])(
+    'Linked: a set of %i (star or chain) has equal spokes at even angles and no overlaps',
+    (n) => {
+      const ids = Array.from({ length: n }, (_, i) => `s${i}`);
+      const star = ids.slice(1).map((id) => link('s0', id));
+      const chain = ids.slice(1).map((id, i) => link(ids[i] as string, id));
+      for (const edges of [star, chain]) {
+        const placed = layoutTree(ids.map(flow), graphOf(ids, edges), 'linked');
+        noOverlaps(placed);
+        equalAndEven(spokes(placed, ids));
+      }
+    },
+  );
+
+  it('Linked: several sets sit side by side without touching, loose cards below all of them', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'x'];
+    const graph = graphOf(ids, [
+      link('a', 'b'),
+      link('c', 'd'),
+      link('d', 'e'),
+      link('f', 'g'),
+      link('f', 'h'),
+      link('g', 'h'),
+    ]);
+    const placed = layoutTree(ids.map(flow), graph, 'linked');
+    noOverlaps(placed);
+    const lowest = Math.max(...ids.filter((id) => id !== 'x').map((id) => pos(placed, id).y));
+    expect(pos(placed, 'x').y).toBeGreaterThan(lowest + H);
+  });
+
+  it('Linked: a linked session whose card is not built yet is skipped, not a crash', () => {
+    const placed = layoutTree(
+      ['a', 'b'].map(flow),
+      graphOf(['a', 'b', 'late'], [link('a', 'late'), link('a', 'b')]),
+      'linked',
+    );
+    expect(placed.map((p) => p.id)).toEqual(['a', 'b']);
+    noOverlaps(placed);
+    const lone = layoutTree(['a'].map(flow), graphOf(['a', 'late'], [link('a', 'late')]), 'linked');
+    expect(lone[0]?.position.x).toBeGreaterThanOrEqual(0);
+    expect(hubsOf(lone, [['a', 'late']])).toEqual([]);
+  });
+
+  it('Linked: no links at all means no hubs and a plain grid', () => {
+    const ids = ['a', 'b', 'c', 'd'];
+    const placed = layoutTree(ids.map(flow), graphOf(ids, []), 'linked');
+    noOverlaps(placed);
+    expect(hubsOf(placed, [])).toEqual([]);
+  });
+
+  it('hubsOf skips sets with fewer than two cards on show', () => {
+    expect(hubsOf([], [['gone']])).toEqual([]);
+    expect(hubsOf([flow('a')], [['a', 'late']])).toEqual([]);
+  });
+
+  it('borderDistance: half width sideways, half height up or down, the corner in between', () => {
+    expect(borderDistance(200, 100, 0)).toBeCloseTo(100);
+    expect(borderDistance(200, 100, Math.PI / 2)).toBeCloseTo(50);
+    expect(borderDistance(200, 100, Math.atan2(50, 100))).toBeCloseTo(Math.hypot(100, 50));
+  });
+
+  it('spokeEnd stops at the card edge on the line to its centre', () => {
+    expect(spokeEnd({ x: 0, y: 0 }, { x: 100, y: -50, width: 200, height: 100 })).toEqual({
+      x: 100,
+      y: 0,
+    });
+  });
+
+  it('handleToward picks the card side that faces the hub', () => {
+    expect(handleToward(-300, 10)).toBe('left');
+    expect(handleToward(300, -10)).toBe('right');
+    expect(handleToward(10, -300)).toBe('hub-top');
+    expect(handleToward(-10, 300)).toBe('bottom');
+  });
+});

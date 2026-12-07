@@ -155,12 +155,19 @@ def linked(sid):
     return links().get(sid, [])
 
 
+MAX_LINKS = 4  # per session; past this the Linked view and the per-prompt link lines get noisy
+
+
 def link(a, b):
     """Link two sessions both ways (only Archangel asks for this, via card or chat)."""
     if not SESSION_ID.match(a or "") or not SESSION_ID.match(b or "") or a == b:
         raise ValueError("need two different valid session ids")
     with _store_lock():
         table = links()
+        if b not in table.get(a, []):
+            for sid, label in ((a, "this session"), (b, "that session")):
+                if len(table.get(sid, [])) >= MAX_LINKS:
+                    raise ValueError("%s already has %d links; unlink one first" % (label, MAX_LINKS))
         table[a] = sorted(set(table.get(a, [])) | {b})
         table[b] = sorted(set(table.get(b, [])) | {a})
         _write_json(links_file(), table)

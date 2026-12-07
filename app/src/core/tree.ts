@@ -24,7 +24,8 @@ export interface TreeEdge {
   source: string;
   /** Child. */
   target: string;
-  kind: 'branch' | 'continue';
+  /** `link`: two sessions Archangel linked; drawn between them, never used for layout. */
+  kind: 'branch' | 'continue' | 'link';
   /** Joins two shown nodes across hidden closed ones; drawn dashed. */
   bridged?: boolean;
 }
@@ -35,6 +36,63 @@ export interface TreeGraph {
 }
 
 const MAX_DEPTH = 25;
+
+/** links.json: `{ session: [linked sessions] }`, written symmetric by the family hook. */
+export type Links = Readonly<Record<string, readonly string[]>>;
+
+export const parseLinks = (text: string): Links => {
+  const raw: unknown = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>)
+      .filter((pair): pair is [string, unknown[]] => Array.isArray(pair[1]))
+      .map(([id, others]) => [id, others.filter((x): x is string => typeof x === 'string')]),
+  );
+};
+
+export const isLink = (edge: TreeEdge) => edge.kind === 'link';
+
+/** The Tree tab shows one relationship at a time: family lines, or links between sessions. */
+export type TreeMode = 'branches' | 'linked';
+
+/**
+ * The graph one mode draws: every node either way, with only that mode's lines, so the layout is
+ * shaped by family in Branches and by links in Linked.
+ */
+export const viewOf = (graph: TreeGraph, mode: TreeMode): TreeGraph => ({
+  nodes: graph.nodes,
+  edges: graph.edges.filter((edge) => isLink(edge) === (mode === 'linked')),
+});
+
+/**
+ * Sessions joined by links, directly or through each other: each set gets one hub on the Linked
+ * view. Sets come in node order, members too, so the layout stays put between pushes.
+ */
+export const linkGroups = (graph: TreeGraph): string[][] => {
+  const near = new Map<string, string[]>();
+  for (const edge of graph.edges.filter(isLink)) {
+    near.set(edge.source, [...(near.get(edge.source) ?? []), edge.target]);
+    near.set(edge.target, [...(near.get(edge.target) ?? []), edge.source]);
+  }
+  const seen = new Set<string>();
+  const groups: string[][] = [];
+  for (const { id } of graph.nodes) {
+    if (seen.has(id) || !near.has(id)) continue;
+    const members = new Set([id]);
+    seen.add(id);
+    for (let frontier = [id]; frontier.length > 0; )
+      frontier = frontier.flatMap((at) =>
+        (near.get(at) ?? []).filter((next) => {
+          if (seen.has(next)) return false;
+          seen.add(next);
+          members.add(next);
+          return true;
+        }),
+      );
+    groups.push(graph.nodes.map((node) => node.id).filter((node) => members.has(node)));
+  }
+  return groups;
+};
 
 interface Link {
   parentId: string;
@@ -49,6 +107,7 @@ export const buildTree = (
   ledger: Ledger,
   rows: readonly RowView[],
   overlord: RowView | null = null,
+  links: Links = {},
 ): TreeGraph => {
   const pinned = overlord && !overlord.gone ? overlord : null;
   const live = new Map(
@@ -128,6 +187,17 @@ export const buildTree = (
         kind: link.kind,
       });
   }
+  // One edge per linked pair, only when both ends are already on the tree.
+  const pairs = new Set<string>();
+  for (const [a, others] of Object.entries(links))
+    for (const b of others) {
+      if (a === b || !include.has(a) || !include.has(b)) continue;
+      const [source, target] = a < b ? [a, b] : [b, a];
+      const id = `${source}~${target}`;
+      if (pairs.has(id)) continue;
+      pairs.add(id);
+      edges.push({ id, source, target, kind: 'link' });
+    }
   return { nodes, edges };
 };
 
@@ -150,7 +220,9 @@ export const hideInactive = (graph: TreeGraph, hidden: ReadonlySet<string>): Tre
       .filter((node) => node.live || (node.owners ?? []).some((owner) => !hidden.has(owner)))
       .map((node) => node.id),
   );
-  const parentEdge = new Map(graph.edges.map((edge) => [edge.target, edge]));
+  const parentEdge = new Map(
+    graph.edges.filter((edge) => !isLink(edge)).map((edge) => [edge.target, edge]),
+  );
   const edges: TreeEdge[] = [];
   for (const id of shown) {
     const direct = parentEdge.get(id);
@@ -174,5 +246,7 @@ export const hideInactive = (graph: TreeGraph, hidden: ReadonlySet<string>): Tre
           },
     );
   }
+  for (const edge of graph.edges)
+    if (isLink(edge) && shown.has(edge.source) && shown.has(edge.target)) edges.push(edge);
   return { nodes: graph.nodes.filter((node) => shown.has(node.id)), edges };
 };
