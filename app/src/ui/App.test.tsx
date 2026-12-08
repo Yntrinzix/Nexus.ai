@@ -21,10 +21,12 @@ import type {
   OpenUrlReply,
   OverlordReply,
   ParentReply,
+  RemoveWorktreesReply,
   RunBriefReply,
   SaveReply,
   SetProviderReply,
   SettingsView,
+  WorktreeVerdict,
 } from '../shared/ipc';
 import { App } from './App';
 
@@ -77,6 +79,8 @@ const setup = async (startOn: string | null = 'Sessions') => {
   let closeReply: CloseReply = 'hidden';
   let overlordReply: OverlordReply = 'opened';
   let saved: SavedSession[] = [];
+  const worktrees: WorktreeVerdict[] = [];
+  const removeReply: RemoveWorktreesReply = 'cancelled';
   const api = {
     onSessions: vi.fn((cb: (push: BoardPush) => void) => {
       listener = cb;
@@ -142,6 +146,8 @@ const setup = async (startOn: string | null = 'Sessions') => {
       return known ? 'updated' : 'saved';
     }),
     listSaved: vi.fn(async () => saved),
+    listWorktrees: vi.fn(async (): Promise<WorktreeVerdict[]> => worktrees),
+    removeWorktrees: vi.fn(async (_paths: string[]): Promise<RemoveWorktreesReply> => removeReply),
     openSaved: vi.fn(async (_id: string): Promise<OpenSavedReply> => 'opened'),
     removeSaved: vi.fn(async (id: string) => {
       const before = saved.length;

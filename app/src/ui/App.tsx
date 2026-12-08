@@ -59,6 +59,7 @@ import { SavedList } from './saved-list';
 import { SessionCard } from './session-card';
 import { Toast, useToast } from './toast';
 import { TreeView } from './tree-view';
+import { WorktreesButton } from './worktrees-button';
 
 type Action =
   | { type: 'state'; next: (state: BoardState) => BoardState }
@@ -412,6 +413,11 @@ export function App({ api }: { api: NexusApi }) {
               </div>
             </div>
             <div className="flex items-center gap-1.5">
+              <WorktreesButton
+                onList={api.listWorktrees}
+                onRemove={api.removeWorktrees}
+                onDone={show}
+              />
               {SETTINGS.map(({ key, label, icon: Icon }) => (
                 <Tooltip key={key}>
                   <TooltipTrigger asChild>

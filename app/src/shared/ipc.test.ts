@@ -470,6 +470,19 @@ describe('createIpcHandlers', () => {
     expect(afterClosed).not.toHaveBeenCalled();
   });
 
+  it('worktree handlers pass through to main, and say invalid/empty when it is missing', async () => {
+    const { deps } = setup();
+    const rows = [{ safe: true, path: '/w/x', branch: 'nexus/x', nexus: true, reasons: [] }];
+    const removeWorktrees = vi.fn(async () => 'cancelled' as const);
+    const h = createIpcHandlers({ ...deps, listWorktrees: async () => rows, removeWorktrees });
+    expect(await h.listWorktrees()).toEqual(rows);
+    expect(await h.removeWorktrees(['/w/x'])).toBe('cancelled');
+    expect(removeWorktrees).toHaveBeenCalledWith(['/w/x']);
+    const bare = createIpcHandlers(deps);
+    expect(await bare.listWorktrees()).toEqual([]);
+    expect(await bare.removeWorktrees(['/w/x'])).toBe('invalid');
+  });
+
   it('closeSession survives a failing worktree offer', async () => {
     const { deps } = setup();
     const afterClosed = vi.fn(async () => Promise.reject(new Error('boom')));

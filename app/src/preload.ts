@@ -15,11 +15,13 @@ import {
   type OpenUrlReply,
   type OverlordReply,
   type ParentReply,
+  type RemoveWorktreesReply,
   type RunBriefReply,
   type SaveReply,
   type SetProviderReply,
   type SettingKey,
   type SettingsView,
+  type WorktreeVerdict,
 } from './shared/ipc';
 
 // Sandboxed preload: esbuild inlines ./shared/ipc so this stays one file requiring only electron.
@@ -45,6 +47,11 @@ const api = {
     ipcRenderer.invoke(CH.newSession, agent),
   /** Documents and knowledge behind a session, grouped. */
   listDocs: (id: string): Promise<DocLinkGroup[]> => ipcRenderer.invoke(CH.docs, id),
+  /** Every worktree under ~/Projects/Worktrees, with why each one isn't safe to delete. */
+  listWorktrees: (): Promise<WorktreeVerdict[]> => ipcRenderer.invoke(CH.listWorktrees),
+  /** Deletes worktree folders (never branches) after main re-checks and confirms. */
+  removeWorktrees: (paths: string[]): Promise<RemoveWorktreesReply> =>
+    ipcRenderer.invoke(CH.removeWorktrees, paths),
   /** Opens a listed document in VS Code (Markdown preview for ~/.ai docs). */
   openDoc: (id: string, path: string): Promise<OpenDocReply> =>
     ipcRenderer.invoke(CH.openDoc, id, path),

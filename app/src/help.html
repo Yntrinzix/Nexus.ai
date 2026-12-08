@@ -170,11 +170,18 @@
               <li>To turn it off: <b>Nexus › Open Branches in a Worktree</b> in the menu, or <code class="font-mono text-xs">nexus-fork branch --here</code>.
                 <code class="font-mono text-xs">--cwd &lt;dir&gt;</code> opens exactly there.</li>
               <li>When you close a branch's terminal with ✕, Nexus offers to delete its worktree folder, but only if
-                nothing is lost: no uncommitted or untracked files, nothing still running inside, no other open session
-                there, and its work is already in <code class="font-mono text-xs">origin</code>'s main (squash merges count).
-                Otherwise it stays quiet. It never deletes without asking, and never deletes the branch.</li>
-              <li>Check one yourself: <code class="font-mono text-xs">nexus-worktree check &lt;path&gt;</code> lists the reasons it
-                isn't safe; <code class="font-mono text-xs">nexus-worktree remove &lt;path&gt;</code> deletes the folder only when it is.</li>
+                nothing is lost: its commits are on <code class="font-mono text-xs">origin</code> (merged isn't needed; the
+                branch stays, so <code class="font-mono text-xs">git worktree add &lt;dir&gt; &lt;branch&gt;</code> brings it back), no
+                uncommitted or untracked files, no ignored files beyond build output and caches (any
+                <code class="font-mono text-xs">.env</code> always blocks it), nothing running inside, and no other open session
+                there. Otherwise it stays quiet. It never deletes without asking, and never deletes the branch.</li>
+              <li><b>Worktrees button</b> (folder icon, top right): every worktree under
+                <code class="font-mono text-xs">~/Projects/Worktrees</code>, Nexus-made or not, with the reason each unsafe one
+                stays. Tick the safe Nexus ones and delete them together. One Nexus didn't make goes alone, behind a
+                stronger confirm you have to tick. Everything is re-checked at the moment you delete.</li>
+              <li>From a terminal: <code class="font-mono text-xs">nexus-worktree list</code>,
+                <code class="font-mono text-xs">nexus-worktree check &lt;path&gt;</code>, and
+                <code class="font-mono text-xs">nexus-worktree remove [--foreign] &lt;path&gt;</code> (deletes the folder only when safe).</li>
             </ul>
           </li>
           <li>

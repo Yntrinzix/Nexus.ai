@@ -132,7 +132,7 @@ class Worktree(Sandbox):
 
 
 class Cleanup(Sandbox):
-    """check/remove against a real bare origin, so fetch and merge-tree run for real."""
+    """check/remove/list against a real bare origin, so fetch and branch --contains run for real."""
 
     def setUp(self):
         super().setUp()
@@ -140,57 +140,122 @@ class Cleanup(Sandbox):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         sh(self.repo, "remote", "add", "origin", str(self.origin))
         sh(self.repo, "push", "-q", "-u", "origin", "main")
-        sh(self.repo, "remote", "set-head", "origin", "main")
         self.dest = Path(self.run_main(str(self.repo), "done")[1])
 
-    def verdict(self, action, path):
-        code, out, _ = self.run_main(action, str(path))
+    def verdict(self, *args):
+        code, out, _ = self.run_main(*args)
         return code, json.loads(out)
+
+    def reasons(self, path):
+        return self.verdict("check", str(path))[1]["reasons"]
 
     def commit_in(self, where, name, text):
         (where / name).write_text(text)
         sh(where, "add", name)
         sh(where, "commit", "-q", "-m", name)
 
+    def ignore(self, *patterns):
+        (self.dest / ".gitignore").write_text("".join(p + "\n" for p in patterns))
+        sh(self.dest, "add", ".gitignore")
+        sh(self.dest, "commit", "-q", "-m", "ignore")
+        sh(self.dest, "push", "-q", "origin", "nexus/done")
+
     def test_fresh_worktree_is_safe(self):
-        code, v = self.verdict("check", self.dest)
-        self.assertEqual((code, v["safe"], v["reasons"], v["branch"]), (0, True, [], "nexus/done"))
+        code, v = self.verdict("check", str(self.dest))
+        self.assertEqual((code, v["safe"], v["reasons"], v["branch"], v["nexus"]),
+                         (0, True, [], "nexus/done", True))
 
     def test_check_from_a_subfolder_names_the_worktree(self):
-        self.assertEqual(self.verdict("check", self.dest / "sub")[1]["path"], str(self.dest))
+        self.assertEqual(self.verdict("check", str(self.dest / "sub"))[1]["path"], str(self.dest))
 
-    # Risk: `git branch --merged` says no after a squash merge, so finished work never gets cleaned.
-    def test_squash_merged_work_is_safe(self):
+    # Archangel's rule: pushed is enough; merged isn't required, the branch can be checked out again.
+    def test_pushed_but_unmerged_branch_is_safe(self):
         self.commit_in(self.dest, "feature.txt", "x\n")
-        self.commit_in(self.repo, "feature.txt", "x\n")  # same change landed as a different commit
-        sh(self.repo, "push", "-q", "origin", "main")
-        self.assertTrue(self.verdict("check", self.dest)[1]["safe"])
+        sh(self.dest, "push", "-q", "origin", "nexus/done")
+        self.assertEqual(self.reasons(self.dest), [])
 
-    # Risk: deleting the only copy of committed but unmerged work.
-    def test_unmerged_commit_is_unsafe(self):
+    # Risk: deleting the only copy of committed work.
+    def test_unpushed_commit_is_unsafe(self):
         self.commit_in(self.dest, "feature.txt", "x\n")
-        code, v = self.verdict("check", self.dest)
-        self.assertEqual((code, v["safe"]), (1, False))
-        self.assertIn("has work that isn't in origin/main yet", v["reasons"])
+        code, v = self.verdict("check", str(self.dest))
+        self.assertEqual((code, v["reasons"]), (1, ["has commits that aren't pushed to origin"]))
 
     # Risk: merged into local main only; origin (what a new PC gets) doesn't have it.
     def test_merged_locally_but_not_pushed_is_unsafe(self):
         self.commit_in(self.dest, "feature.txt", "x\n")
         sh(self.repo, "merge", "-q", "nexus/done")
-        self.assertFalse(self.verdict("check", self.dest)[1]["safe"])
+        self.assertIn("has commits that aren't pushed to origin", self.reasons(self.dest))
+        sh(self.repo, "push", "-q", "origin", "main")
+        self.assertEqual(self.reasons(self.dest), [])
+
+    def test_no_origin_is_unsafe(self):
+        sh(self.repo, "remote", "remove", "origin")
+        self.assertEqual(self.reasons(self.dest), ["no origin remote, so its commits exist only here"])
+
+    # Risk: offline, the fetch fails and stale remote refs make unpushed work look pushed.
+    def test_fetch_failure_is_unsafe(self):
+        sh(self.repo, "remote", "set-url", "origin", str(self.origin) + "-missing")
+        self.assertEqual(self.reasons(self.dest), ["couldn't fetch origin, so can't confirm its commits are pushed"])
 
     def test_untracked_and_modified_files_are_unsafe(self):
         (self.dest / "notes.txt").write_text("scratch\n")
         (self.dest / "sub" / "a.txt").write_text("edited\n")
-        self.assertIn("2 uncommitted or untracked file(s)", self.verdict("check", self.dest)[1]["reasons"])
+        self.assertEqual(self.reasons(self.dest), ["2 uncommitted or untracked file(s)"])
+
+    def test_build_output_and_caches_are_disposable(self):
+        self.ignore("node_modules/", "dist/", "__pycache__/", "*.pyc", ".next/")
+        for folder in ("node_modules/pkg", "dist", "app/__pycache__", ".next/cache"):
+            (self.dest / folder).mkdir(parents=True)
+            (self.dest / folder / "f").write_text("x")
+        (self.dest / "mod.pyc").write_text("x")
+        self.ignore("node_modules/", "dist/", "__pycache__/", "*.pyc", ".next/", "next-env.d.ts")
+        (self.dest / "next-env.d.ts").write_text("x")  # Next.js rewrites it on every dev/build
+        self.assertEqual(self.reasons(self.dest), [])
+
+    # Found on the real board: every QriousGPT worktree was blocked by husky's generated hooks.
+    def test_husky_generated_hooks_are_disposable(self):
+        self.ignore("node_modules/")
+        (self.dest / ".husky" / "_").mkdir(parents=True)
+        (self.dest / ".husky" / "_" / ".gitignore").write_text("*\n")
+        (self.dest / ".husky" / "_" / "pre-commit").write_text("x")
+        self.assertEqual(self.reasons(self.dest), [])
+        (self.dest / ".husky" / "notes").write_text("x")  # .husky itself is not disposable
+        sh(self.dest, "add", "-f", ".husky/notes")
+        self.assertEqual(self.reasons(self.dest), ["1 uncommitted or untracked file(s)"])
+
+    # Risk: secrets that exist nowhere else vanish with the folder.
+    def test_env_files_are_never_disposable(self):
+        self.ignore(".env*", "node_modules/")
+        (self.dest / ".env").write_text("SECRET=1\n")
+        (self.dest / "sub" / ".env.local").write_text("SECRET=2\n")
+        reasons = self.reasons(self.dest)
+        self.assertEqual(len(reasons), 1)
+        self.assertTrue(reasons[0].startswith("has .env file(s), never disposable: "))
+        self.assertIn(".env", reasons[0])
+        self.assertIn("sub/.env.local", reasons[0])
+
+    # Packages ship their own .env files; a collapsed node_modules/ must not block every JS worktree.
+    def test_env_inside_a_disposable_folder_is_not_listed(self):
+        self.ignore("node_modules/")
+        (self.dest / "node_modules").mkdir()
+        (self.dest / "node_modules" / ".env").write_text("x")
+        self.assertEqual(self.reasons(self.dest), [])
+
+    def test_other_ignored_files_are_unsafe(self):
+        self.ignore("*.sqlite", "local/")
+        (self.dest / "data.sqlite").write_text("x")
+        (self.dest / "local").mkdir()
+        (self.dest / "local" / "notes.md").write_text("x")
+        reasons = self.reasons(self.dest)
+        self.assertEqual(len(reasons), 1)
+        self.assertEqual(reasons[0], "2 ignored file(s) that may matter: data.sqlite, local/notes.md")
 
     # Risk: removing the folder out from under a running agent or shell.
     def test_process_inside_is_unsafe(self):
         sleeper = subprocess.Popen(["sleep", "30"], cwd=str(self.dest / "sub"))
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
-        reasons = self.verdict("check", self.dest)[1]["reasons"]
-        self.assertIn("still in use by process %d" % sleeper.pid, reasons)
+        self.assertIn("still in use by process %d" % sleeper.pid, self.reasons(self.dest))
 
     def test_lsof_unavailable_is_unsafe(self):
         real = subprocess.run
@@ -201,29 +266,23 @@ class Cleanup(Sandbox):
             return real(cmd, **kw)
 
         with mock.patch.object(wt.subprocess, "run", side_effect=no_lsof):
-            reasons = self.verdict("check", self.dest)[1]["reasons"]
+            reasons = self.reasons(self.dest)
         self.assertIn("couldn't tell whether anything is running inside it", reasons)
 
-    # Risk: offline, the fetch fails and a stale origin/main makes unmerged work look merged.
-    def test_fetch_failure_is_unsafe(self):
-        sh(self.repo, "remote", "set-url", "origin", str(self.origin) + "-missing")
-        reasons = self.verdict("check", self.dest)[1]["reasons"]
-        self.assertIn("couldn't fetch origin/main, so can't confirm the work is in it", reasons)
-
-    # Risk: cleanup reaches Archangel's own checkouts or hand-made worktrees.
-    def test_only_nexus_worktrees_qualify(self):
-        self.assertIn("not a Nexus worktree", self.verdict("check", self.repo)[1]["reasons"][0])
+    def test_main_checkout_and_outside_folders_never_qualify(self):
+        self.assertTrue(self.reasons(self.repo)[0].startswith("outside "))
         own = Path(self.tmp.name) / "own"
         sh(self.repo, "worktree", "add", "-q", "-b", "nexus/own", str(own))
-        self.assertIn("not a Nexus worktree", self.verdict("check", own)[1]["reasons"][0])
-        sh(self.dest, "switch", "-q", "-c", "feat/mine")
-        self.assertEqual(self.verdict("check", self.dest)[1]["reasons"], ["not on a nexus/* branch"])
+        self.assertTrue(self.reasons(own)[0].startswith("outside "))
 
     def test_gone_folder_is_unsafe(self):
-        self.assertEqual(self.verdict("check", self.root / "nope")[1]["reasons"], ["folder is gone"])
+        self.assertEqual(self.reasons(self.root / "nope"), ["folder is gone"])
 
     def test_remove_deletes_folder_and_keeps_branch(self):
-        code, v = self.verdict("remove", self.dest)
+        self.ignore("node_modules/")
+        (self.dest / "node_modules").mkdir()
+        (self.dest / "node_modules" / "f").write_text("x")
+        code, v = self.verdict("remove", str(self.dest))
         self.assertEqual((code, v["removed"]), (0, True))
         self.assertFalse(self.dest.exists())
         self.assertEqual(sh(self.repo, "branch", "--list", "nexus/done"), "nexus/done")
@@ -231,11 +290,50 @@ class Cleanup(Sandbox):
 
     # Risk: a caller skips check; remove must still refuse on its own.
     def test_remove_refuses_when_unsafe(self):
-        self.commit_in(self.dest, "feature.txt", "x\n")
         (self.dest / "scratch.txt").write_text("keep me\n")
-        code, v = self.verdict("remove", self.dest)
+        code, v = self.verdict("remove", str(self.dest))
         self.assertEqual((code, v["removed"]), (1, False))
         self.assertEqual((self.dest / "scratch.txt").read_text(), "keep me\n")
+
+    def foreign_worktree(self):
+        other = self.root / "myrepo" / "feat-mine"
+        sh(self.repo, "worktree", "add", "-q", "-b", "feat/mine", str(other))
+        sh(other, "push", "-q", "origin", "feat/mine")
+        return other
+
+    # Risk: a hand-made worktree goes without the stronger confirm the app asks for.
+    def test_foreign_worktree_needs_the_flag(self):
+        other = self.foreign_worktree()
+        code, v = self.verdict("check", str(other))
+        self.assertEqual((code, v["safe"], v["nexus"]), (0, True, False))
+        code, v = self.verdict("remove", str(other))
+        self.assertEqual((code, v["removed"]), (1, False))
+        self.assertIn("not made by Nexus; remove it with --foreign", v["reasons"])
+        self.assertTrue(other.exists())
+        code, v = self.verdict("remove", "--foreign", str(other))
+        self.assertEqual((code, v["removed"]), (0, True))
+        self.assertFalse(other.exists())
+
+    def test_nexus_folder_on_another_branch_is_foreign(self):
+        sh(self.dest, "switch", "-q", "-c", "feat/x", "--track", "origin/main")
+        self.assertFalse(self.verdict("check", str(self.dest))[1]["nexus"])
+
+    def test_list_covers_every_worktree_under_the_root(self):
+        other = self.foreign_worktree()
+        (self.dest / "scratch.txt").write_text("x")
+        code, out, _ = self.run_main("list")
+        rows = {row["path"]: row for row in json.loads(out)}
+        self.assertEqual(code, 0)
+        self.assertEqual(set(rows), {str(self.dest), str(other)})
+        self.assertFalse(rows[str(self.dest)]["safe"])
+        self.assertTrue(rows[str(other)]["safe"])
+
+    def test_list_with_no_root_is_empty(self):
+        with mock.patch.dict(os.environ, {"NEXUS_WORKTREES": str(self.root / "missing")}):
+            self.assertEqual(self.run_main("list")[1], "[]")
+
+    def test_check_with_foreign_flag_is_rejected(self):
+        self.assertEqual(self.run_main("check", "--foreign", str(self.dest))[0], 2)
 
 
 class Slug(unittest.TestCase):

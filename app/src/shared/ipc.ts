@@ -42,6 +42,8 @@ export const CH = {
   branch: 'session:branch',
   newSession: 'session:new',
   docs: 'session:docs',
+  listWorktrees: 'worktrees:list',
+  removeWorktrees: 'worktrees:remove',
   openDoc: 'session:open-doc',
   brief: 'brief:update',
   getBrief: 'brief:get',
@@ -99,6 +101,19 @@ export type ContinueReply = 'opened' | 'replaced' | 'denied' | 'error' | 'invali
 
 /** `opened`: a new branch session in a new window. */
 export type BranchReply = 'opened' | 'denied' | 'error' | 'invalid';
+
+/** One worktree as `nexus-worktree check|list` judged it. `nexus`: made by a Nexus branch. */
+export interface WorktreeVerdict {
+  safe: boolean;
+  path: string | null;
+  branch: string | null;
+  nexus: boolean;
+  reasons: string[];
+  removed?: boolean;
+}
+
+/** The rows asked for, each with `removed`; or why nothing was attempted. */
+export type RemoveWorktreesReply = WorktreeVerdict[] | 'cancelled' | 'invalid';
 
 export type OpenDocReply = 'opened' | 'not-listed' | 'missing' | 'no-vscode' | 'error' | 'invalid';
 
@@ -207,6 +222,10 @@ export interface IpcDeps {
   offerCloseOld?: (record: SessionRecord) => Promise<'close' | 'keep'>;
   /** The session's documents, grouped; main remembers what it listed. */
   listDocs?: (record: SessionRecord) => Promise<DocLinkGroup[]>;
+  /** Every worktree under ~/Projects/Worktrees, judged now. */
+  listWorktrees?: () => Promise<WorktreeVerdict[]>;
+  /** Re-judges, confirms natively, then removes; main validates `paths` itself. */
+  removeWorktrees?: (paths: unknown) => Promise<RemoveWorktreesReply>;
   /** Opens one listed document in VS Code. */
   openDoc?: (id: string, path: string) => Promise<OpenDocReply>;
   /** "<title> (branch N)" for the next branch of a session. */
@@ -402,6 +421,9 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
       return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
     },
+    listWorktrees: async (): Promise<WorktreeVerdict[]> => (await deps.listWorktrees?.()) ?? [],
+    removeWorktrees: async (paths: unknown): Promise<RemoveWorktreesReply> =>
+      deps.removeWorktrees ? deps.removeWorktrees(paths) : 'invalid',
     listDocs: async (id: unknown): Promise<DocLinkGroup[]> => {
       const record = isSessionId(id) ? deps.record(id) : undefined;
       return record && deps.listDocs ? deps.listDocs(record) : [];

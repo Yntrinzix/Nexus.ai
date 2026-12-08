@@ -75,7 +75,12 @@ import {
 import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab } from './terminal/close-tab';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
-import { offerCleanup, type Verdict } from './terminal/worktree-cleanup';
+import {
+  listWorktrees,
+  offerCleanup,
+  removeWorktrees,
+  type Verdict,
+} from './terminal/worktree-cleanup';
 import { AGENT_NAME } from './view';
 import { createWatcher, type WatcherUpdate } from './watcher';
 
@@ -149,14 +154,20 @@ const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handove
 const WORKTREE_SCRIPT = path.join(homedir(), '.nexus', 'bin', 'nexus-worktree');
 const WORKTREE_ROOT = process.env.NEXUS_WORKTREES || path.join(homedir(), 'Projects', 'Worktrees');
 
-const runWorktree = (action: 'check' | 'remove', folder: string) =>
+const runWorktree = (args: string[]) =>
   new Promise<string>((resolve) => {
     if (!existsSync(WORKTREE_SCRIPT)) return resolve('');
     // Exit 1 means "unsafe"; the JSON on stdout says why, so it is read either way.
-    execFile('python3', [WORKTREE_SCRIPT, action, folder], { timeout: 90_000 }, (_error, stdout) =>
+    execFile('python3', [WORKTREE_SCRIPT, ...args], { timeout: 180_000 }, (_error, stdout) =>
       resolve(String(stdout)),
     );
   });
+
+/** cwds of running sessions, optionally leaving one out (the tab being closed). */
+const liveCwds = (except?: string) =>
+  [...records.values()]
+    .filter((r) => r.sessionId !== except && r.state !== 'done' && !goneIds.has(r.sessionId))
+    .map((r) => r.cwd);
 
 const worktreeDialog = async (options: Electron.MessageBoxOptions) =>
   win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
@@ -525,25 +536,20 @@ const handlers = createIpcHandlers({
     const result = await offerCleanup(record.cwd, {
       root: WORKTREE_ROOT,
       run: runWorktree,
-      liveCwds: () =>
-        [...records.values()]
-          .filter(
-            (r) =>
-              r.sessionId !== record.sessionId && r.state !== 'done' && !goneIds.has(r.sessionId),
-          )
-          .map((r) => r.cwd),
+      liveCwds: () => liveCwds(record.sessionId),
       ask: async (verdict: Verdict) => {
         const { response } = await worktreeDialog({
           type: 'question',
           buttons: ['Delete Worktree Folder', 'Keep It'],
           defaultId: 1,
           cancelId: 1,
-          message: "This branch's work is in main. Delete its worktree folder?",
+          message: 'This branch is pushed and clean. Delete its worktree folder?',
           detail: [
             `${AGENT_NAME[record.agent] ?? record.agent}: ${record.title || record.sessionId.slice(0, 8)}`,
             verdict.path ?? '',
             '',
-            `Nothing uncommitted, nothing running inside, and its work is already in main. The branch ${verdict.branch ?? ''} stays, so it can be checked out again.`,
+            'Its commits are on origin, nothing is uncommitted, no ignored files matter, and nothing is running inside.',
+            `The branch ${verdict.branch ?? ''} stays: git worktree add <dir> ${verdict.branch ?? '<branch>'} brings the folder back.`,
           ].join('\n'),
         });
         return response === 0 ? 'delete' : 'keep';
@@ -559,6 +565,55 @@ const handlers = createIpcHandlers({
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     });
     log('worktree.cleanup', { id: record.sessionId, result });
+  },
+  listWorktrees: () => listWorktrees({ run: runWorktree, liveCwds: () => liveCwds() }),
+  removeWorktrees: async (paths) => {
+    const reply = await removeWorktrees(paths, {
+      run: runWorktree,
+      liveCwds: () => liveCwds(),
+      confirm: async (targets, foreign) => {
+        const names = targets.map((v) => `• ${v.path}${v.branch ? `  (${v.branch})` : ''}`);
+        const { response, checkboxChecked } = await worktreeDialog(
+          foreign
+            ? {
+                type: 'warning',
+                buttons: ['Delete Folder', 'Cancel'],
+                defaultId: 1,
+                cancelId: 1,
+                message: 'Delete a worktree Nexus did not make?',
+                detail: [
+                  ...names,
+                  '',
+                  "You or another tool made this one. Its commits are on origin and nothing in it looks unsaved, but Nexus can't know what else you use it for.",
+                  'Only the folder goes; the branch stays.',
+                ].join('\n'),
+                checkboxLabel: 'I made this worktree and nothing in it is needed',
+                checkboxChecked: false,
+              }
+            : {
+                type: 'question',
+                buttons: [
+                  targets.length === 1 ? 'Delete Folder' : `Delete ${targets.length} Folders`,
+                  'Cancel',
+                ],
+                defaultId: 1,
+                cancelId: 1,
+                message: `Delete ${targets.length === 1 ? 'this worktree folder' : `${targets.length} worktree folders`}?`,
+                detail: [...names, '', 'Each is pushed, clean and unused. Branches stay.'].join(
+                  '\n',
+                ),
+              },
+        );
+        return response === 0 && (!foreign || checkboxChecked === true);
+      },
+    });
+    log('worktree.remove', {
+      reply:
+        typeof reply === 'string'
+          ? reply
+          : reply.map((v) => ({ path: v.path, removed: v.removed })),
+    });
+    return reply;
   },
   // The harness's own handover, now rather than at session end; skipped quietly if it isn't installed.
   writeHandover: (record) =>
@@ -714,6 +769,10 @@ const registerIpc = () => {
     return reply;
   });
   ipcMain.handle(CH.docs, (event, id: unknown) => (trusted(event) ? handlers.listDocs(id) : []));
+  ipcMain.handle(CH.listWorktrees, (event) => (trusted(event) ? handlers.listWorktrees() : []));
+  ipcMain.handle(CH.removeWorktrees, (event, paths: unknown) =>
+    trusted(event) ? handlers.removeWorktrees(paths) : 'invalid',
+  );
   ipcMain.handle(CH.openDoc, (event, id: unknown, path: unknown) =>
     trusted(event) ? handlers.openDoc(id, path) : 'invalid',
   );
