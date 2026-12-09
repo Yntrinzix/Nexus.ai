@@ -26,14 +26,17 @@ AT = "2026-12-04T04:34:28.675Z"
 class Home:
     """A throwaway NEXUS_HOME with session records and a lineage ledger."""
 
-    def __init__(self, records=(), ledger=None):
+    def __init__(self, records=(), ledger=None, titles=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
         (self.home / "sessions").mkdir()
         for r in records:
             (self.home / "sessions" / ("%s.json" % r["sessionId"])).write_text(json.dumps(r))
         (self.home / "lineage.json").write_text(json.dumps(ledger or {}))
-        self.patch = mock.patch.dict(os.environ, {"NEXUS_HOME": str(self.home)})
+        self.settings = self.home / "settings.json"  # never Archangel's real Nexus settings
+        if titles is not None:
+            self.settings.write_text(json.dumps({"keepOnTop": False, "titles": titles}))
+        self.patch = mock.patch.dict(os.environ, {"NEXUS_HOME": str(self.home), "NEXUS_SETTINGS": str(self.settings)})
 
     def __enter__(self):
         self.patch.start()
@@ -146,6 +149,36 @@ class Launcher(unittest.TestCase):
             self.assertEqual(fork.open_terminal("cd /tmp && echo " + "x" * 1200), "opened")
         self.assertTrue(sent[0][-1].startswith("sh '"))
         self.assertLess(len(sent[0][-1]), 120)
+
+
+class CardTitle(unittest.TestCase):
+    """Branches from chat use the title Archangel gave the card, as the buttons do."""
+
+    def branch_out(self, **home):
+        with Home([record(title="Read and follow ~/.ai/docs/Nexus/x.md (handover from Archon)")], **home), \
+                mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}), mock.patch.object(fork, "open_terminal"):
+            return run(["branch", "--dry-run"])[1]
+
+    # Risk: chat branches keep the raw first prompt while the card shows Archangel's name.
+    def test_card_title_wins(self):
+        out = self.branch_out(titles={SID: "Nexus Backlog"})
+        self.assertIn("NEXUS_SESSION_TITLE='Nexus Backlog (branch 1)'", out)
+        self.assertIn("'nexus-backlog-branch-1'", out)
+
+    def test_falls_back_to_the_record_title(self):
+        for titles in (None, {}, {"other": "x"}, {SID: "   "}, {SID: 7}):
+            with self.subTest(titles=titles):
+                self.assertIn("(handover from Archon) (branch 1)'", self.branch_out(titles=titles))
+
+    def test_broken_settings_falls_back(self):
+        with Home([record()]) as home, mock.patch.dict(os.environ, {"CORTEX_SESSION_ID": SID}):
+            for junk in ("not json", "[]", '{"titles": ["a"]}'):
+                home.settings.write_text(junk)
+                self.assertEqual(fork.card_title(SID), "")
+
+    def test_bad_session_id_reads_nothing(self):
+        with Home(titles={"../x": "evil"}):
+            self.assertEqual(fork.card_title("../x"), "")
 
 
 class Cli(unittest.TestCase):

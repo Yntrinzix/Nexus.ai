@@ -346,6 +346,20 @@ class Slug(unittest.TestCase):
     def test_examples(self):
         self.assertEqual(fork.worktree_slug("Nexus Enhancement (branch 2)", SID), "nexus-enhancement-branch-2")
         self.assertEqual(fork.worktree_slug("((( )))", "ABCDEF12-0000"), "abcdef12")
+        self.assertEqual(fork.worktree_slug("((( ))) (branch 2)", SID), "branch-2")
+
+    # Risk: a long title cuts off "-branch-N", so every branch of a session gets the same name.
+    def test_long_titles_keep_the_branch_number(self):
+        long = "Read and follow ~/.ai/docs/Nexus/[redacted].md (handover from Archon)"
+        slugs = [fork.worktree_slug("%s (branch %d)" % (long, n), SID) for n in (1, 13, 999)]
+        self.assertEqual(slugs, ["read-and-follow-ai-docs-nexus-r-branch-1", "read-and-follow-ai-docs-nexus-branch-13",
+                                 "read-and-follow-ai-docs-nexus-branch-999"])
+        for slug in slugs:
+            self.assertLessEqual(len(slug), 40)
+            self.assertRegex(slug, wt.SLUG.pattern)
+
+    def test_only_a_trailing_branch_marker_counts(self):
+        self.assertEqual(fork.worktree_slug("Fix (branch 2) parser", SID), "fix-branch-2-parser")
 
 
 class EndToEnd(Sandbox):

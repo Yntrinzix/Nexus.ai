@@ -100,8 +100,22 @@ def branch_prompt(agent, sid, title, at):
     ])
 
 
+SLUG_MAX = 40
+BRANCH_SUFFIX = re.compile(r"\s*\(branch (\d{1,3})\)\s*$")
+
+
+def slugify(text, limit):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower())[:limit].strip("-")
+
+
 def worktree_slug(name, parent):
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower())[:40].strip("-")
+    """"Nexus Enhancement (branch 2)" -> "nexus-enhancement-branch-2"; a long title is shortened, never the number."""
+    match = BRANCH_SUFFIX.search(name)
+    if match:
+        suffix = "branch-%s" % match.group(1)
+        base = slugify(name[:match.start()], SLUG_MAX - len(suffix) - 1)
+        return "%s-%s" % (base, suffix) if base else suffix
+    slug = slugify(name, SLUG_MAX)
     return slug or re.sub(r"[^a-z0-9]", "", parent.lower())[:8] or "branch"
 
 
@@ -130,6 +144,19 @@ def parent_pid(pid):
         return int(out.strip() or 0)
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
+
+
+def settings_file():
+    """Nexus's own settings, where Archangel's card titles live (NEXUS_SETTINGS overrides, for tests)."""
+    override = os.environ.get("NEXUS_SETTINGS")
+    return Path(override) if override else Path.home() / "Library" / "Application Support" / "Nexus" / "settings.json"
+
+
+def card_title(sid):
+    """The title Archangel gave this card in Nexus, or "" when he hasn't."""
+    titles = (read_json(settings_file()) or {}).get("titles") if SESSION_ID.match(sid or "") else None
+    title = titles.get(sid) if isinstance(titles, dict) else None
+    return title.strip() if isinstance(title, str) else ""
 
 
 def find_session(env=os.environ, start_pid=None, ppid=parent_pid):
@@ -385,6 +412,9 @@ def main(argv=None):
         return 1
     if cwd:
         record = dict(record, cwd=cwd)
+    custom = card_title(str(record.get("sessionId") or ""))
+    if custom:
+        record = dict(record, title=custom)  # the card's title wins, as it does for the buttons
     first = None
     if action == "branch" and not dry and SESSION_ID.match(str(record.get("sessionId") or "")):
         first = reserve_numbers(record["sessionId"], count)

@@ -78,15 +78,29 @@ export const branchPrompt = (agent: string, id: string, title: string, at: strin
 /** Makes a branch's git worktree when run; prints the folder to open (bin/nexus-worktree). */
 export const WORKTREE = '~/.nexus/bin/nexus-worktree';
 
-/** "Nexus Enhancement (branch 2)" → "nexus-enhancement-branch-2"; the worktree and its git branch name. */
-export const worktreeSlug = (name: string, parentId: string) => {
-  const slug = name
+const SLUG_MAX = 40;
+const BRANCH_SUFFIX = /\s*\(branch (\d{1,3})\)\s*$/;
+
+const slugify = (text: string, limit: number) =>
+  text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 40)
+    .slice(0, limit)
     .replace(/^-+|-+$/g, '');
+
+/**
+ * "Nexus Enhancement (branch 2)" → "nexus-enhancement-branch-2"; the worktree and its git branch
+ * name. A long title is shortened, never the branch number. Same rules as bin/nexus-fork.
+ */
+export const worktreeSlug = (name: string, parentId: string) => {
+  const match = BRANCH_SUFFIX.exec(name);
+  if (match) {
+    const suffix = `branch-${match[1]}`;
+    const base = slugify(name.slice(0, match.index), SLUG_MAX - suffix.length - 1);
+    return base ? `${base}-${suffix}` : suffix;
+  }
   return (
-    slug ||
+    slugify(name, SLUG_MAX) ||
     parentId
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')

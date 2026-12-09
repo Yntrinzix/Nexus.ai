@@ -120,7 +120,8 @@
             <b>Rename a card</b>: hover it and click the pencil next to the title. <b>Enter</b> or
             clicking away saves, <b>Esc</b> cancels, and saving it empty goes back to the automatic
             title. Your titles are kept by Nexus (agents never overwrite them), survive restarts, and
-            are used in search, sorting, parent links and the next continuation.
+            are used in search, sorting, parent links, the next continuation and every branch's name, whether
+            it comes from the Branch button or from saying "branch" in chat.
           </li>
           <li>
             <b>Click a card</b> or <b>Open terminal</b> to bring its Terminal tab to the front, even
@@ -162,7 +163,8 @@
           <li>
             <b>Each branch gets its own worktree.</b> When the session is in a git repo, a branch opens in a
             new git worktree at <code class="font-mono text-xs">~/Projects/Worktrees/&lt;repo&gt;/nexus/&lt;title&gt;-branch-N</code>,
-            on a new git branch <code class="font-mono text-xs">nexus/&lt;title&gt;-branch-N</code> made from the parent's current
+            on a new git branch <code class="font-mono text-xs">nexus/&lt;title&gt;-branch-N</code> (a long title is shortened so the
+            number always fits in 40 characters) made from the parent's current
             commit, so two branches never edit the same folder. Outside git it opens in the parent's folder, as before.
             <ul class="mt-1 list-disc space-y-0.5 pl-5">
               <li>Uncommitted changes stay in the parent. The new terminal says how many files were left behind.</li>
