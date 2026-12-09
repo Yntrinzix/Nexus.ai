@@ -197,6 +197,10 @@
             terminals. Notes arrive once, on the other session's next prompt, capped and marked as shared
             data. Linked sessions can also search each other's history when a topic overlaps. Cards show an
             icon when another session has something for them (amber for a warning); Info lists it.
+            A session opened before the Nexus hooks were installed never gets notes on its own; its card
+            warns <i>Notes aren't reaching this session</i>. Restart it, or have it run
+            <code class="font-mono text-xs">~/.nexus/bin/nexus-fork inbox</code>, which prints the notes and marks
+            them read (<code class="font-mono text-xs">--peek</code> leaves them unread).
           </li>
           <li>
             The new card shows <b>Parent session</b>. Click it to jump to the parent's terminal, or,

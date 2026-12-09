@@ -112,6 +112,38 @@ class RealSessions(unittest.TestCase):
         self.assertEqual(rec["branch"], "")
 
 
+class DeliveryWarning(unittest.TestCase):
+    """status.py runs in every session, even one too old for the family hook, so it spots stuck notes."""
+
+    def setUp(self):
+        self.run = HookRun()
+
+    def tearDown(self):
+        self.run.tmp.cleanup()
+
+    def alerts(self, sid):
+        path = self.run.home / "alerts" / ("%s.json" % sid)
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def prompt(self, sid):
+        r = self.run.fire("cortex", "UserPromptSubmit", {"session_id": sid, "prompt": "go", "cwd": "/tmp"})
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    # Risk: the parent's card said "15 unread" for days while it read every note by hand.
+    def test_notes_surviving_a_prompt_warn_on_the_card(self):
+        sid = "c1a0f77c-3d41-420e-8dfa-ee39197d8efc"
+        self.prompt(sid)
+        inbox = self.run.home / "inbox" / sid
+        inbox.mkdir(parents=True)
+        (inbox / "0000000001000-branch-000a-abc123.json").write_text(
+            json.dumps({"from": "branch-000a", "fromTitle": "B", "kind": "note", "text": "x", "at": 1000}))
+        self.assertNotIn("delivery", self.alerts(sid))  # one prompt is not proof of anything
+        self.prompt(sid)
+        self.assertIn("Notes aren't reaching this session", self.alerts(sid)["delivery"][0]["text"])
+        rec = self.run.record(sid)
+        self.assertLess(rec["previousPromptAt"], rec["promptAt"] + 1)
+
+
 class Robustness(unittest.TestCase):
     def setUp(self):
         self.run = HookRun()

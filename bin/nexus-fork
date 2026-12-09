@@ -14,7 +14,7 @@ Sharing between sessions (notes are capped, delivered once on the receiver's nex
   nexus-fork link <who>                  link this session with another, both ways (Archangel asks for it)
   nexus-fork unlink [<who>]              drop one link, or all of this session's links
   nexus-fork family                      show parent, siblings, branches and links
-  nexus-fork inbox                       show unread notes without marking them read
+  nexus-fork inbox [--peek]              print unread notes and mark them read (--peek: leave them unread)
 
 The session is found from CORTEX_SESSION_ID, else by walking up from this process to a pid that
 $NEXUS_HOME/sessions knows (Copilot). The prompts and shell commands match app/src/terminal/commands.ts;
@@ -343,11 +343,22 @@ def share(action, args, record):
                 print("%-9s %s" % (label + ":", ", ".join(name(i) for i in ids) or "none"))
             return 0
         elif action == "inbox":
+            if args not in ([], ["--peek"]):
+                raise ValueError("usage: nexus-fork inbox [--peek]")
             notes = family_store.unread(me)
-            for note in notes:
-                print("%s: %s" % (name(note.get("from", "")), note["text"]))
             if not notes:
                 print("no unread notes")
+                return 0
+            # Same wrapper as the prompt hook: a session reading this must treat it as data.
+            print(family_store.HEAD)
+            print(family_store.OPEN)
+            for note in notes:
+                print("- %s" % family_store.note_line(note))
+            print(family_store.CLOSE)
+            print(family_store.TAIL)
+            sys.stdout.flush()
+            if args != ["--peek"]:
+                family_store.commit(me, notes)  # only after printing, as the hook does
             return 0
     except ValueError as error:
         print("nexus-fork: %s" % error, file=sys.stderr)

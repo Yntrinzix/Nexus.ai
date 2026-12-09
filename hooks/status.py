@@ -270,6 +270,7 @@ def apply(rec, kind, p, now):
         if not rec.get("title"):
             rec["title"] = title_from_prompt(field(p, "initialPrompt", "initial_prompt"))
     elif kind == "prompt":
+        rec["previousPromptAt"], rec["promptAt"] = rec.get("promptAt"), now
         rec["state"] = "thinking"
         rec["waitingFor"] = ""
         if not rec.get("title"):
@@ -508,6 +509,13 @@ def main(argv):
             t.write(json.dumps(new, ensure_ascii=False))
         os.replace(tmp, path)
     set_tab_title(new.get("tty", ""), new)
+    if kind == "prompt":
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import family_store
+            family_store.check_delivery(str(sid), new.get("previousPromptAt"), now)
+        except Exception:  # a card warning is a nicety; never break the status hook over it
+            pass
 
 
 if __name__ == "__main__":
