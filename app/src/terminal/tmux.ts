@@ -1,3 +1,5 @@
+import { OWNED_NAME_PATTERN } from '../core/owned';
+
 /** execFile-style runner. Resolves {stdout}; rejects with an Error carrying `code` and `stderr`. */
 export type TmuxRunner = (file: string, args: string[]) => Promise<{ stdout: string }>;
 
@@ -10,7 +12,8 @@ export interface DirStat {
 export type DirCheck = { ok: true } | { ok: false; reason: string };
 export type TmuxResolution = { state: 'ready'; path: string } | { state: 'tmux-missing' };
 
-export const SESSION_NAME = /^nx-[0-9a-f]{8}$/;
+/** One definition of an owned session name lives in core/owned. */
+export const SESSION_NAME = OWNED_NAME_PATTERN;
 
 export const makeSessionName = (randomBytes: (n: number) => Uint8Array): string =>
   `nx-${Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -169,19 +172,3 @@ export const listPanesArgv = (socket: string): string[] => [
   '-F',
   '#{session_name} #{pane_pid} #{pane_tty}',
 ];
-
-export interface PaneInfo {
-  pid: number;
-  tty: string;
-}
-
-/** First pane per Nexus session; ignores sessions that are not nx-<8hex> and malformed lines. */
-export const parsePanes = (stdout: string): Map<string, PaneInfo> => {
-  const panes = new Map<string, PaneInfo>();
-  for (const line of stdout.split('\n')) {
-    const [name = '', pid = '', tty = ''] = line.trim().split(' ');
-    if (!SESSION_NAME.test(name) || !/^\d+$/.test(pid) || !/^\/dev\/ttys\d+$/.test(tty)) continue;
-    if (!panes.has(name)) panes.set(name, { pid: Number(pid), tty });
-  }
-  return panes;
-};

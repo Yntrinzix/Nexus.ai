@@ -367,6 +367,59 @@ class Task1LocksAndPermissions(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""))
 
 
+class OwnedSessions(unittest.TestCase):
+    def setUp(self):
+        self.run = HookRun()
+        self.payload = {"sessionId": "own-1", "cwd": "/tmp"}
+
+    def tearDown(self):
+        self.run.tmp.cleanup()
+
+    def start(self):
+        r = self.run.fire("copilot", "sessionStart", self.payload)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        return self.run.record("own-1")
+
+    def test_AC_O1_valid_nexus_session_is_recorded(self):
+        self.run.env["NEXUS_SESSION"] = "nx-0123abcd"
+        self.assertEqual(self.start()["nexusSession"], "nx-0123abcd")
+
+    def test_AC_O2_invalid_nexus_session_is_ignored(self):
+        for bad in ["", "nx-123", "nx-0123ABCD", "nx-0123abcd\n", "nx-0123abcd; rm -rf /", "<b>x</b>", "x" * 500, "../nx-0123abcd"]:
+            self.run.env["NEXUS_SESSION"] = bad
+            self.run.tmp.cleanup()
+            self.run = HookRun()
+            self.run.env["NEXUS_SESSION"] = bad
+            self.assertNotIn("nexusSession", self.start(), repr(bad))
+
+    def test_AC_O3_owned_session_never_records_a_terminal_tab(self):
+        self.run.env.update(NEXUS_SESSION="nx-0123abcd", TERM_SESSION_ID="w0t0p0:ABC", TTY="/dev/ttys009")
+        rec = self.start()
+        self.assertEqual((rec["tty"], rec["termSessionId"]), ("", ""))
+        self.assertNotIn("innerTty", rec)
+
+    def test_AC_O4_owned_start_skips_the_ancestor_walk(self):
+        with mock.patch.dict(os.environ, {"NEXUS_SESSION": "nx-0123abcd"}), mock.patch.object(
+            status, "ttys", side_effect=AssertionError("walked")
+        ):
+            self.assertEqual(status.session_ttys(1234), ("", ""))
+
+    def test_AC_O5_unowned_start_still_walks(self):
+        env = {k: v for k, v in os.environ.items() if k != "NEXUS_SESSION"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+            status, "ttys", return_value=("/dev/ttys004", "/dev/ttys005")
+        ) as walk:
+            self.assertEqual(status.session_ttys(1234), ("/dev/ttys004", "/dev/ttys005"))
+        walk.assert_called_once_with(1234)
+
+    def test_AC_O5_invalid_env_does_not_skip_the_walk(self):
+        with mock.patch.dict(os.environ, {"NEXUS_SESSION": "bogus"}), mock.patch.object(
+            status, "ttys", return_value=("/dev/ttys004", "")
+        ) as walk:
+            status.session_ttys(1234)
+        walk.assert_called_once_with(1234)
+
+
 class Pure(unittest.TestCase):
     def test_titles(self):
         self.assertEqual(status.title_from_prompt("  fix   the\nlogin  "), "fix the login")

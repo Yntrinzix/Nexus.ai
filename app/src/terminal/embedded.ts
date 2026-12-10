@@ -18,6 +18,7 @@ import {
   type MenuItemConstructorOptions,
   WebContentsView,
 } from 'electron';
+import { type OwnedPane, parsePanes } from '../core/owned';
 import {
   isCopyPayload,
   isDetachPayload,
@@ -44,8 +45,6 @@ import {
   makeSessionName,
   newSessionArgv,
   optionCommands,
-  type PaneInfo,
-  parsePanes,
   resolveTmux,
   type TmuxRunner,
 } from './tmux';
@@ -70,7 +69,7 @@ export interface EmbeddedDeps {
   getWindow: () => BrowserWindow | null;
   log: Log;
   /** Fed after every pane refresh: nx-session -> pane pid/tty, the join key for discovery. */
-  onPanes: (panes: ReadonlyMap<string, PaneInfo>) => void;
+  onPanes: (panes: ReadonlyMap<string, OwnedPane>) => void;
   /** Names approved in settings on top of the fixed allowlist. */
   approvedEnv: () => ApprovedEnvName[];
 }

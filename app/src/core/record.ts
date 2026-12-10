@@ -1,3 +1,4 @@
+import { isOwnedName } from './owned';
 export const STATES = ['idle', 'thinking', 'needs-you', 'done', 'error'] as const;
 export type SessionState = (typeof STATES)[number];
 
@@ -30,6 +31,8 @@ export interface SessionRecord {
   role?: 'overlord';
   /** Set by mergeRecords: a process for this session id is running right now. */
   running?: boolean;
+  /** Name of the Nexus-owned tmux session (`nx-<8hex>`), validated; set by the hook from NEXUS_SESSION. */
+  nexusSession?: string;
   tty: string;
   termSessionId: string;
   pid?: number;
@@ -120,6 +123,7 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
     ...(/^[A-Za-z0-9._-]{1,128}$/.test(previousSessionId) && previousSessionId !== sessionId
       ? { previousSessionId, ...(branch ? { linkKind: 'branch' as const } : {}) }
       : {}),
+    ...(isOwnedName(data.nexusSession) ? { nexusSession: data.nexusSession } : {}),
     tty: TTY_PATTERN.test(tty) ? tty : '',
     termSessionId: text(data.termSessionId),
     ...(pid === undefined ? {} : { pid }),

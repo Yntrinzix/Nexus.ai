@@ -396,6 +396,62 @@ describe('createIpcHandlers', () => {
     });
   });
 
+  describe('AC-O8 owned records never reach Terminal.app', () => {
+    const owned = () => {
+      const { deps } = setup([rec('o', { nexusSession: 'nx-0123abcd' })]);
+      const routeOf = (r: SessionRecord) =>
+        ({ kind: 'owned', session: r.nexusSession ?? '' }) as const;
+      return { deps: { ...deps, routeOf } };
+    };
+
+    it('focus uses the owned stub, not adapter.focus', async () => {
+      const { deps } = owned();
+      const ownedFocus = vi.fn(async () => 'unsupported' as const);
+      expect(await createIpcHandlers({ ...deps, ownedFocus }).focusSession('o')).toBe('not-found');
+      expect(ownedFocus).toHaveBeenCalledWith('nx-0123abcd');
+      expect(deps.focus).not.toHaveBeenCalled();
+    });
+
+    it('AC-O9 opening an owned session focuses it, never resumes it in a Terminal tab', async () => {
+      const { deps } = owned();
+      const openCommand = vi.fn(async () => 'opened' as const);
+      const ownedFocus = vi.fn(async () => 'ok' as const);
+      const h = createIpcHandlers({
+        ...deps,
+        openCommand,
+        ownedFocus,
+        ledgerInfo: () => ({ agent: 'cortex', cwd: '/w' }),
+      });
+      expect(await h.openSession('o')).toBe('focused');
+      expect(ownedFocus).toHaveBeenCalledWith('nx-0123abcd');
+      expect(deps.focus).not.toHaveBeenCalled();
+      expect(openCommand).not.toHaveBeenCalled();
+    });
+
+    it('AC-O9 an owned session whose focus is unsupported is not duplicated in Terminal', async () => {
+      const { deps } = owned();
+      const openCommand = vi.fn(async () => 'opened' as const);
+      const h = createIpcHandlers({
+        ...deps,
+        openCommand,
+        ownedFocus: async () => 'unsupported' as const,
+        ledgerInfo: () => ({ agent: 'cortex', cwd: '/w' }),
+      });
+      expect(await h.openSession('o')).toBe('unknown');
+      expect(openCommand).not.toHaveBeenCalled();
+    });
+
+    it('close never calls closeTty, even when the owned close is unsupported', async () => {
+      const { deps } = owned();
+      const closeTty = vi.fn(async () => 'closed' as const);
+      const confirmClose = vi.fn(async () => 'close' as const);
+      const ownedClose = vi.fn(async () => 'unsupported' as const);
+      const h = createIpcHandlers({ ...deps, closeTty, confirmClose, ownedClose });
+      expect(await h.closeSession('o')).toBe('hidden');
+      expect(closeTty).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['../x', 42, 'unknown', null])(
     'AC32 closeSession(%j) → invalid, nothing asked, closed or hidden',
     async (id) => {
