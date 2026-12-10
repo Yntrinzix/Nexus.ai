@@ -85,10 +85,12 @@ describe('AC-T1 term:detach / term:copy', () => {
     expect(isDetachPayload(null)).toBe(false);
     expect(isDetachPayload('x')).toBe(false);
   });
-  it('AC-T1.7 copy accepts text up to 1MB and rejects the rest', () => {
+  it('AC-T1.7 copy accepts text up to MAX_COPY (100KB) and rejects the rest', () => {
     expect(isCopyPayload({ text: 'hello' })).toBe(true);
     expect(isCopyPayload({ text: 'a'.repeat(MAX_COPY) })).toBe(true);
     expect(isCopyPayload({ text: 'a'.repeat(MAX_COPY + 1) })).toBe(false);
+    expect(isCopyPayload({ text: '' })).toBe(false);
+    expect(MAX_COPY).toBe(100 * 1024);
     expect(isCopyPayload({ text: 1 })).toBe(false);
     expect(isCopyPayload({ text: 'x', more: 1 })).toBe(false);
     for (const v of notPlain) expect(isCopyPayload(v)).toBe(false);

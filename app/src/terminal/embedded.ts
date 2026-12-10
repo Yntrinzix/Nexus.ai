@@ -1,6 +1,7 @@
 /**
- * Main-process side of the embedded terminal: a tmux-backed pty shown in a WebContentsView docked
- * beside the board. The renderer can only send input/resize/detach/copy for the one attached
+ * Electron glue for the embedded terminal: a tmux-backed pty shown in a WebContentsView docked
+ * beside the board. State and races live in controller.ts; this file only builds the view,
+ * dialogs and IPC around it. The renderer can send input/resize/detach/copy for the one attached
  * session; spawning, folder choice, paste confirmation and closing all happen here.
  */
 import { execFile } from 'node:child_process';
@@ -18,30 +19,27 @@ import {
   type MenuItemConstructorOptions,
   WebContentsView,
 } from 'electron';
-import { type OwnedPane, parsePanes } from '../core/owned';
+import type { OwnedPanes } from '../core/owned';
 import {
   isCopyPayload,
   isDetachPayload,
   isInputPayload,
   isResizePayload,
   isTerminalSender,
-  MAX_INPUT,
   TERM_CH,
-  TERM_PUSH,
-  type TermState,
 } from '../shared/terminal-ipc';
-import { terminalCsp } from './csp';
+import type { FocusResult } from './adapter';
+import { createController, type WindowOps } from './controller';
 import { type ApprovedEnvName, buildEnv } from './env';
+import { createInsetApplier } from './inset';
 import { ensureSocketDir, planLaunch } from './launch';
-import { layout } from './layout';
 import { nodePtyFactory } from './node-pty-factory';
-import { classifyPaste, createPtySession, type PtySession } from './pty-session';
+import { type OwnedSnapshot, refreshOwned } from './owned-refresh';
+import { createPtySession } from './pty-session';
 import { isAgentCommand, resolveSpawn } from './spawn-policy';
 import {
   attachArgv,
   baseArgs,
-  closeCard,
-  listPanesArgv,
   makeSessionName,
   newSessionArgv,
   optionCommands,
@@ -55,37 +53,40 @@ const SOCKET_DIR = path.join(homedir(), 'Library', 'Application Support', 'Nexus
 const SOCKET = path.join(SOCKET_DIR, 'default.sock');
 const PARTITION = 'nexus-terminal';
 const TMUX_TIMEOUT_MS = 10_000;
-/** Below this the 40% terminal pane would be unusably narrow, so the window grows on show. */
-const WIDE_WIDTH = 1000;
-const WIDE_MIN = { width: 800, height: 240 };
-const NARROW_MIN = { width: 320, height: 240 };
-/** Room for the bracketed-paste markers xterm adds around a confirmed paste. */
-const PASTE_LIMIT = MAX_INPUT - 64;
-const IDLE_STATE: TermState = { attached: false, label: '' };
 
 type Log = (event: string, detail?: Record<string, unknown>) => void;
 
 export interface EmbeddedDeps {
   getWindow: () => BrowserWindow | null;
   log: Log;
-  /** Fed after every pane refresh: nx-session -> pane pid/tty, the join key for discovery. */
-  onPanes: (panes: ReadonlyMap<string, OwnedPane>) => void;
+  /** Fed after every refresh: nx-session -> panes, plus the process tree, the join keys for discovery. */
+  onOwned: (snapshot: OwnedSnapshot) => void;
   /** Names approved in settings on top of the fixed allowlist. */
   approvedEnv: () => ApprovedEnvName[];
 }
 
-interface Attached {
-  name: string;
-  pty: PtySession;
-}
+const psTree = () =>
+  new Promise<string>((resolve, reject) => {
+    execFile(
+      'ps',
+      ['-axo', 'pid=,ppid='],
+      { env: { LC_ALL: 'C', PATH: '/bin:/usr/bin' }, timeout: TMUX_TIMEOUT_MS },
+      (error, stdout) => (error ? reject(error) : resolve(String(stdout))),
+    );
+  });
 
 export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
   const { log } = deps;
   let view: WebContentsView | null = null;
-  let visible = false;
-  let attached: Attached | null = null;
-  let boardCss: string | null = null;
-  let widened: { width: number } | null = null;
+  let lastPanes: OwnedPanes = new Map();
+  const inset = createInsetApplier({
+    insert: (css) => {
+      const board = deps.getWindow()?.webContents;
+      if (!board) return Promise.reject(new Error('no board'));
+      return board.insertCSS(css);
+    },
+    remove: (key) => deps.getWindow()?.webContents.removeInsertedCSS(key) ?? Promise.resolve(),
+  });
 
   const parentEnv = (): Record<string, string | undefined> => ({
     ...process.env,
@@ -112,16 +113,13 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
   };
 
   const tmuxPath = (): string | null => {
-    const found = resolveTmux({ exists: existsSync, pathEnv: process.env.PATH ?? '' });
+    const found = resolveTmux({ exists: existsSync });
     return found.state === 'ready' ? found.path : null;
   };
 
   const window = () => {
     const win = deps.getWindow();
     return win && !win.isDestroyed() ? win : null;
-  };
-  const push = (channel: string, payload: unknown) => {
-    if (view && !view.webContents.isDestroyed()) view.webContents.send(channel, payload);
   };
 
   const notice = async (message: string, detail?: string) => {
@@ -131,108 +129,101 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     else await dialog.showMessageBox(options);
   };
 
-  // --- layout -----------------------------------------------------------------------------
-
-  const syncPtyVisibility = () =>
-    attached?.pty.setVisible(visible && window()?.isVisible() === true);
-
-  const applyBoardInset = async (boardWidth: number | null) => {
-    const board = window()?.webContents;
-    if (!board) return;
-    const previous = boardCss;
-    boardCss = null;
-    if (previous) await board.removeInsertedCSS(previous).catch(() => undefined);
-    // The board page keeps its own CSP, preload and window; only its layout width shrinks.
-    if (boardWidth !== null)
-      boardCss = await board.insertCSS(`html{width:${boardWidth}px;overflow:hidden}`);
-  };
-
-  const applyLayout = () => {
-    const win = window();
-    if (!win || !view) return;
-    const [width = 0, height = 0] = win.getContentSize();
-    const l = layout(width, height, visible);
-    if (l.terminal) view.setBounds(l.terminal);
-    void applyBoardInset(l.terminal ? l.board.width : null);
-  };
-
-  const setVisible = (next: boolean) => {
-    const win = window();
-    if (!win || !view || visible === next) return;
-    visible = next;
-    if (next) {
-      const [width = 0, height = 0] = win.getSize();
-      if (width < WIDE_WIDTH) {
-        widened = { width };
-        win.setMinimumSize(WIDE_MIN.width, WIDE_MIN.height);
-        win.setSize(WIDE_WIDTH, height);
-      }
-      win.contentView.addChildView(view);
-    } else {
-      win.contentView.removeChildView(view);
-      if (widened) {
-        const [, height = 0] = win.getSize();
-        win.setMinimumSize(NARROW_MIN.width, NARROW_MIN.height);
-        win.setSize(widened.width, height);
-        widened = null;
-      }
-    }
-    applyLayout();
-    syncPtyVisibility();
-    if (next) view.webContents.focus();
-  };
-
-  // --- session ----------------------------------------------------------------------------
-
-  const detachCurrent = () => {
-    const current = attached;
-    attached = null;
-    current?.pty.detach();
-    return current;
-  };
-
-  const attachSession = (name: string) => {
+  const refresh = async () => {
     const tmux = tmuxPath();
-    if (!tmux) return;
-    detachCurrent();
-    let entry: Attached | null = null;
-    const pty = createPtySession({
-      factory: nodePtyFactory,
-      file: tmux,
-      args: attachArgv(SOCKET, name),
-      env: cleanEnv(name),
-      cwd: homedir(),
-      cols: 80,
-      rows: 24,
-      onData: (data) => push(TERM_PUSH.data, data),
-      onExit: (exitCode) => {
-        log('terminal.attach-exit', { session: name, exitCode });
-        // A replaced or killed older attach must not clear the newer one.
-        if (entry === null || attached !== entry) return;
-        attached = null;
-        push(TERM_PUSH.state, {
-          attached: false,
-          label: `Detached from ${name}.`,
-        } satisfies TermState);
-      },
-    });
-    entry = { name, pty };
-    attached = entry;
-    push(TERM_PUSH.state, { attached: true, label: name } satisfies TermState);
-    syncPtyVisibility();
-    log('terminal.attached', { session: name });
-    void refreshPanes();
+    const snapshot: OwnedSnapshot = tmux
+      ? await refreshOwned({
+          run,
+          tmux,
+          socket: SOCKET,
+          socketExists: existsSync(SOCKET),
+          ps: psTree,
+        })
+      : { panes: new Map(), parents: new Map() };
+    lastPanes = snapshot.panes;
+    deps.onOwned(snapshot);
   };
 
-  const refreshPanes = async () => {
-    const tmux = tmuxPath();
-    if (!tmux || !existsSync(SOCKET)) return deps.onPanes(new Map());
-    try {
-      deps.onPanes(parsePanes((await run(tmux, listPanesArgv(SOCKET))).stdout));
-    } catch {
-      deps.onPanes(new Map());
-    }
+  const windowOps = (): WindowOps | null => {
+    const win = window();
+    if (!win || !view) return null;
+    const v = view;
+    return {
+      size: () => win.getSize() as [number, number],
+      contentSize: () => win.getContentSize() as [number, number],
+      setSize: (w, h) => win.setSize(w, h),
+      setMinSize: (w, h) => win.setMinimumSize(w, h),
+      isVisible: () => win.isVisible(),
+      addView: () => win.contentView.addChildView(v),
+      removeView: () => win.contentView.removeChildView(v),
+      setViewBounds: (b) => v.setBounds(b),
+      setBoardInset: (w) =>
+        void inset
+          .apply(w)
+          .catch((e: unknown) => log('terminal.inset-failed', { error: String(e) })),
+      focusView: () => v.webContents.focus(),
+    };
   };
+
+  const controller = createController({
+    win: windowOps,
+    tmux: tmuxPath,
+    run,
+    socket: SOCKET,
+    spawnAttach: (name, handlers) => {
+      const tmux = tmuxPath();
+      if (!tmux) throw new Error('tmux is not installed');
+      return createPtySession({
+        factory: nodePtyFactory,
+        file: tmux,
+        args: attachArgv(SOCKET, name),
+        env: cleanEnv(name),
+        cwd: homedir(),
+        cols: 80,
+        rows: 24,
+        ...handlers,
+      });
+    },
+    panes: () => lastPanes,
+    push: (channel, payload) => {
+      if (view && !view.webContents.isDestroyed()) view.webContents.send(channel, payload);
+    },
+    notice,
+    confirmClose: async () => {
+      const win = window();
+      const options = {
+        type: 'warning' as const,
+        message: 'Close this terminal session?',
+        detail: 'The agent running in it will be stopped and cannot be resumed from here.',
+        buttons: ['Close Session', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      };
+      const { response } = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options);
+      return response === 0;
+    },
+    confirmPaste: async ({ text, lines, stripped }) => {
+      const win = window();
+      const options = {
+        type: 'warning' as const,
+        message: `Paste ${lines} line${lines === 1 ? '' : 's'} into the terminal?`,
+        detail: `${stripped ? 'Control characters were removed.\n\n' : ''}${text}`,
+        buttons: ['Paste', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      };
+      const { response } = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options);
+      return response === 0;
+    },
+    readClipboard: () => clipboard.readText(),
+    writeClipboard: (text) => clipboard.writeText(text),
+    log,
+    refresh: () => void refresh(),
+  });
 
   const ensureReady = async (): Promise<string | null> => {
     const tmux = tmuxPath();
@@ -276,43 +267,13 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       await run(tmux, [...baseArgs(SOCKET), 'kill-session', '-t', name]).catch(() => undefined);
       return void (await notice('Could not start the session', String(error)));
     }
-    attachSession(name);
-    setVisible(true);
-  };
-
-  const closeSession = async () => {
-    const win = window();
-    const current = attached;
-    const tmux = tmuxPath();
-    if (!win || !current || !tmux) return void (await notice('No terminal session is attached'));
-    const killed = await closeCard({
-      run,
-      tmux,
-      socket: SOCKET,
-      session: current.name,
-      confirm: async () => {
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'warning',
-          message: 'Close this terminal session?',
-          detail: 'The agent running in it will be stopped and cannot be resumed from here.',
-          buttons: ['Close Session', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-        });
-        return response === 0;
-      },
-    }).catch(async (error: unknown) => {
-      log('terminal.close-failed', { error: String(error) });
-      await notice('Could not close the session', String(error));
-      return false;
-    });
-    if (killed) void refreshPanes();
-  };
-
-  const detach = () => {
-    detachCurrent();
-    push(TERM_PUSH.state, { ...IDLE_STATE, label: 'Detached. The session is still running.' });
-    setVisible(false);
+    try {
+      controller.attach(name);
+    } catch (error) {
+      log('terminal.attach-failed', { session: name, error: String(error) });
+      return void (await notice('Could not attach to the session', String(error)));
+    }
+    controller.show({ widen: true });
   };
 
   /** Launch: reattach to the most recently active surviving session, if any. */
@@ -329,37 +290,16 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       unlink: unlinkSync,
     });
     if (plan.kind === 'error') return log('terminal.launch-failed', { reason: plan.reason });
+    await refresh();
     if (plan.kind === 'attach') {
-      attachSession(plan.session);
-      setVisible(true);
+      try {
+        controller.attach(plan.session);
+      } catch (error) {
+        return log('terminal.attach-failed', { session: plan.session, error: String(error) });
+      }
+      controller.showIfRoom();
     }
   };
-
-  // --- paste ------------------------------------------------------------------------------
-
-  const pasteFromClipboard = async () => {
-    const win = window();
-    if (!win || !attached) return;
-    const { action, text } = classifyPaste(await clipboard.readText());
-    if (!text) return;
-    if (text.length > PASTE_LIMIT)
-      return void (await notice('Paste is too large', 'Paste at most 60 KB at a time.'));
-    if (action === 'confirm') {
-      const lines = text.split(/\r\n|\r|\n/).length;
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'warning',
-        message: `Paste ${lines} lines into the terminal?`,
-        detail: text.length > 400 ? `${text.slice(0, 400)}…` : text,
-        buttons: ['Paste', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-      });
-      if (response !== 0) return;
-    }
-    push(TERM_PUSH.paste, text);
-  };
-
-  // --- wiring -----------------------------------------------------------------------------
 
   const trusted = (event: Parameters<typeof isTerminalSender>[0]) => {
     const ok = isTerminalSender(event, view, TERMINAL_URL);
@@ -369,32 +309,24 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
 
   const registerIpc = () => {
     ipcMain.on(TERM_CH.input, (event, payload: unknown) => {
-      if (trusted(event) && isInputPayload(payload)) attached?.pty.write(payload.data);
+      if (trusted(event) && isInputPayload(payload)) controller.input(payload.data);
     });
     ipcMain.on(TERM_CH.resize, (event, payload: unknown) => {
-      if (trusted(event) && isResizePayload(payload))
-        attached?.pty.resize(payload.cols, payload.rows);
+      if (trusted(event) && isResizePayload(payload)) controller.resize(payload.cols, payload.rows);
     });
     ipcMain.on(TERM_CH.detach, (event, ...args: unknown[]) => {
-      if (trusted(event) && args.length === 0 && isDetachPayload(args[0])) detach();
+      if (trusted(event) && args.length === 0 && isDetachPayload(args[0])) controller.detach();
     });
     ipcMain.on(TERM_CH.copy, (event, payload: unknown) => {
-      if (trusted(event) && isCopyPayload(payload)) clipboard.writeText(payload.text);
+      if (trusted(event) && isCopyPayload(payload)) controller.copy(payload.text);
     });
   };
 
   const createView = (win: BrowserWindow) => {
+    // The page's CSP is its meta tag (kept equal to terminalCsp() by a test); here only permissions.
     const part = electronSession.fromPartition(PARTITION);
     part.setPermissionRequestHandler((_c, _p, callback) => callback(false));
     part.setPermissionCheckHandler(() => false);
-    part.webRequest.onHeadersReceived((details, callback) =>
-      callback({
-        responseHeaders: {
-          ...details.responseHeaders,
-          'Content-Security-Policy': [terminalCsp()],
-        },
-      }),
-    );
     const created = new WebContentsView({
       webPreferences: {
         preload: path.join(__dirname, 'terminal-preload.js'),
@@ -415,22 +347,27 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
         input.key.toLowerCase() === 'v'
       ) {
         event.preventDefault();
-        void pasteFromClipboard();
+        void controller.paste();
       }
     });
-    created.webContents.on('did-finish-load', () => {
-      if (attached) push(TERM_PUSH.state, { attached: true, label: attached.name });
-    });
+    created.webContents.on('did-finish-load', controller.announce);
     void created.webContents.loadFile(TERMINAL_FILE);
-    win.on('resize', applyLayout);
-    win.on('hide', syncPtyVisibility);
-    win.on('show', syncPtyVisibility);
-    // A reloaded board loses the inset CSS.
+    win.on('resize', controller.relayout);
+    win.on('hide', controller.syncPty);
+    win.on('show', controller.syncPty);
+    // A reloaded board loses the inset stylesheet.
     win.webContents.on('did-finish-load', () => {
-      boardCss = null;
-      if (visible) applyLayout();
+      inset.forget();
+      controller.relayout();
     });
     return created;
+  };
+
+  const closeCurrent = async () => {
+    const name = controller.current();
+    if (!name) return void (await notice('No terminal session is attached'));
+    await refresh();
+    await controller.close(name);
   };
 
   return {
@@ -440,19 +377,27 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       view = createView(win);
     },
     launch,
-    refreshPanes,
-    /** App quit: drop the attach client only; the tmux sessions keep running. */
-    shutdown: () => {
-      detachCurrent();
+    refresh,
+    /** Board card click: attach and show that session. Panes are re-read so a new session is known. */
+    focus: async (name: string): Promise<FocusResult> => {
+      await refresh();
+      return controller.focus(name);
     },
+    /** Board card ✕: the only confirmation is the one inside closeCard. */
+    close: async (name: string) => {
+      await refresh();
+      return controller.close(name);
+    },
+    /** App quit: drop the attach client only; the tmux sessions keep running. */
+    shutdown: controller.shutdown,
     menu: (): MenuItemConstructorOptions[] => [
-      { label: 'Show/Hide Terminal', accelerator: 'Cmd+J', click: () => setVisible(!visible) },
+      { label: 'Show/Hide Terminal', accelerator: 'Cmd+J', click: controller.toggle },
       { type: 'separator' },
       { label: 'New Cortex Session…', click: () => void newSession('cortex') },
       { label: 'New Copilot Session…', click: () => void newSession('copilot') },
       { type: 'separator' },
-      { label: 'Detach Terminal', click: detach },
-      { label: 'Close Terminal Session…', click: () => void closeSession() },
+      { label: 'Detach Terminal', click: controller.detach },
+      { label: 'Close Terminal Session…', click: () => void closeCurrent() },
     ],
   };
 };

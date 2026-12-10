@@ -18,19 +18,11 @@ export const SESSION_NAME = OWNED_NAME_PATTERN;
 export const makeSessionName = (randomBytes: (n: number) => Uint8Array): string =>
   `nx-${Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, '0')).join('')}`;
 
-export const resolveTmux = (deps: {
-  exists: (p: string) => boolean;
-  pathEnv: string;
-}): TmuxResolution => {
-  const candidates = [
-    '/opt/homebrew/bin/tmux',
-    '/usr/local/bin/tmux',
-    ...deps.pathEnv
-      .split(':')
-      .filter(Boolean)
-      .map((d) => `${d}/tmux`),
-  ];
-  const path = candidates.find((p) => deps.exists(p));
+/** Pinned Homebrew locations only: a PATH walk would let any writable PATH entry become the tmux we run. */
+export const TMUX_CANDIDATES = ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux'] as const;
+
+export const resolveTmux = (deps: { exists: (p: string) => boolean }): TmuxResolution => {
+  const path = TMUX_CANDIDATES.find((p) => deps.exists(p));
   return path ? { state: 'ready', path } : { state: 'tmux-missing' };
 };
 
@@ -66,6 +58,9 @@ export const optionCommands = (socket: string, _session: string): string[][] =>
     ['set-option', '-s', 'set-clipboard', 'off'],
     ['set-option', '-g', 'allow-passthrough', 'off'],
     ['set-option', '-g', 'allow-rename', 'off'],
+    // No prefix key: a pane can't split or open windows that Nexus would never map to a session.
+    ['set-option', '-g', 'prefix', 'None'],
+    ['set-option', '-g', 'prefix2', 'None'],
     ['set-option -g update-environment ""'],
   ].map((cmd) => [...baseArgs(socket), ...cmd]);
 

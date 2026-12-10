@@ -7,7 +7,8 @@ export const TERM_CH = {
 } as const;
 
 export const MAX_INPUT = 64 * 1024;
-export const MAX_COPY = 1024 * 1024;
+/** Terminal selections are short; a large clipboard write from the view is never legitimate. */
+export const MAX_COPY = 100 * 1024;
 
 /** A plain object with exactly the given own keys (rejects arrays, Maps, Dates, inherited props). */
 const isExactObject = (v: unknown, keys: string[]): v is Record<string, unknown> => {
@@ -30,7 +31,10 @@ export const isResizePayload = (v: unknown): v is { cols: number; rows: number }
 export const isDetachPayload = (v: unknown): boolean => v === undefined;
 
 export const isCopyPayload = (v: unknown): v is { text: string } =>
-  isExactObject(v, ['text']) && typeof v.text === 'string' && v.text.length <= MAX_COPY;
+  isExactObject(v, ['text']) &&
+  typeof v.text === 'string' &&
+  v.text.length > 0 &&
+  v.text.length <= MAX_COPY;
 
 export interface TerminalSenderEvent {
   sender: { id: number };

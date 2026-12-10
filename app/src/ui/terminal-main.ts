@@ -33,7 +33,9 @@ fit.fit();
 // Cmd combos belong to main (paste is confirmed there) and the app menu; never the pty.
 term.attachCustomKeyEventHandler((event) => {
   if (event.type === 'keydown' && event.metaKey) {
-    if (event.key === 'c' && term.hasSelection()) api.copy(term.getSelection());
+    // Only a real, non-empty selection is ever sent; main rejects anything else.
+    const selection = event.key === 'c' ? term.getSelection() : '';
+    if (selection) api.copy(selection);
     if (event.key === 'd') api.detach();
   }
   return !event.metaKey;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { link, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDead, isPidReused } from './core/board';
+import { isOwnedName } from './core/owned';
 import { parseRecord, type SessionRecord } from './core/record';
 
 /** Liveness probes, injectable so tests never touch real processes (design §4). */
@@ -90,7 +91,16 @@ const pidAlive = async (pid: number, started: number, probes: ProcessProbes) => 
 /** Missing pid, pid ≤ 1 or missing tty is "unknown" and never dead (DA1). A failing probe counts as alive (AC10). */
 const checkDead = async (record: SessionRecord, probes: ProcessProbes) => {
   const { pid, tty, started } = record;
-  if (pid === undefined || pid <= 1 || tty === '') return false;
+  if (pid === undefined || pid <= 1) return false;
+  // Owned sessions run inside tmux and have no tty to probe: the pid is the only evidence.
+  if (tty === '') {
+    if (!isOwnedName(record.nexusSession)) return false;
+    try {
+      return !(await pidAlive(pid, started, probes));
+    } catch {
+      return false;
+    }
+  }
   try {
     if (await pidAlive(pid, started, probes)) return false;
     // Anything but a plain ttysNNN never reaches ps and counts as attached.

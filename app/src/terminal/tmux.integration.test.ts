@@ -31,8 +31,6 @@ const tmuxPath = resolveTmuxSafe();
 /** Real lookup without depending on the unimplemented module (so skip works while red). */
 function resolveTmuxSafe(): string | null {
   for (const p of ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux']) if (existsSync(p)) return p;
-  for (const d of (process.env.PATH ?? '').split(':'))
-    if (d && existsSync(join(d, 'tmux'))) return join(d, 'tmux');
   return null;
 }
 
@@ -63,7 +61,7 @@ describe.skipIf(!tmuxPath)('AC-T14 real tmux integration', () => {
   });
 
   it('AC-T14.1 resolves the real binary', () => {
-    expect(resolveTmux({ exists: existsSync, pathEnv: process.env.PATH ?? '' })).toEqual({
+    expect(resolveTmux({ exists: existsSync })).toEqual({
       state: 'ready',
       path: tmux,
     });

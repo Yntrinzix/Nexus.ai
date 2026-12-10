@@ -33,27 +33,30 @@ describe('AC-T7 session names', () => {
 });
 
 describe('AC-T8 binary lookup', () => {
-  it('AC-T8.1 prefers /opt/homebrew/bin, then /usr/local/bin, then PATH', () => {
-    const all = new Set([TMUX, '/usr/local/bin/tmux', '/usr/bin/tmux']);
-    expect(resolveTmux({ exists: (p) => all.has(p), pathEnv: '/usr/bin' })).toEqual({
-      state: 'ready',
-      path: TMUX,
-    });
+  it('AC-T8.1 prefers /opt/homebrew/bin, then /usr/local/bin', () => {
+    const all = new Set([TMUX, '/usr/local/bin/tmux']);
+    expect(resolveTmux({ exists: (p) => all.has(p) })).toEqual({ state: 'ready', path: TMUX });
     all.delete(TMUX);
-    expect(resolveTmux({ exists: (p) => all.has(p), pathEnv: '/usr/bin' })).toEqual({
+    expect(resolveTmux({ exists: (p) => all.has(p) })).toEqual({
       state: 'ready',
       path: '/usr/local/bin/tmux',
     });
-    all.delete('/usr/local/bin/tmux');
-    expect(resolveTmux({ exists: (p) => all.has(p), pathEnv: '/bin:/usr/bin' })).toEqual({
-      state: 'ready',
-      path: '/usr/bin/tmux',
-    });
   });
   it('AC-T8.2 none found => tmux-missing', () => {
-    expect(resolveTmux({ exists: () => false, pathEnv: '/usr/bin:/bin' })).toEqual({
-      state: 'tmux-missing',
+    expect(resolveTmux({ exists: () => false })).toEqual({ state: 'tmux-missing' });
+  });
+  it('SEC-2 never looks at PATH: a tmux only on PATH is not used', () => {
+    const asked: string[] = [];
+    const r = resolveTmux({
+      exists: (p) => {
+        asked.push(p);
+        return p === '/usr/bin/tmux';
+      },
     });
+    expect(r).toEqual({ state: 'tmux-missing' });
+    expect(asked.every((p) => p.startsWith('/opt/homebrew/') || p.startsWith('/usr/local/'))).toBe(
+      true,
+    );
   });
 });
 
@@ -121,6 +124,9 @@ describe('AC-T10 tmux argv and options', () => {
     expect(text).toMatch(/allow-passthrough off/);
     expect(text).toMatch(/allow-rename off/);
     expect(text).toMatch(/update-environment ""/);
+    // QA-008: no prefix means a pane can't split itself into a pane Nexus never mapped.
+    expect(text).toMatch(/prefix None/);
+    expect(text).toMatch(/prefix2 None/);
   });
   it('AC-T10.3 new-session argv is an array, runs zsh -l -i, no shell, no board text', () => {
     const argv = newSessionArgv({

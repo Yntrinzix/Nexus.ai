@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyOwned, parsePanes, routeTarget } from './owned';
+import { classifyOwned, panesKey, parsePanes, parseProcessParents, routeTarget } from './owned';
 import { parseRecord } from './record';
 
 const panes = parsePanes(
@@ -13,7 +13,7 @@ const ppids = new Map([
 
 describe('AC-O6 parsePanes', () => {
   it('parses name, pane pid and tty', () => {
-    expect(panes.get('nx-0123abcd')).toEqual({ panePid: 500, paneTty: '/dev/ttys010' });
+    expect(panes.get('nx-0123abcd')).toEqual([{ panePid: 500, paneTty: '/dev/ttys010' }]);
     expect(panes.size).toBe(2);
   });
 
@@ -39,7 +39,7 @@ describe('AC-O6 parsePanes', () => {
 
   it('ignores extra columns and tolerates CRLF', () => {
     const out = parsePanes('nx-0123abcd 12 /dev/ttys001 extra cols\r\n');
-    expect(out.get('nx-0123abcd')).toEqual({ panePid: 12, paneTty: '/dev/ttys001' });
+    expect(out.get('nx-0123abcd')).toEqual([{ panePid: 12, paneTty: '/dev/ttys001' }]);
   });
 });
 
@@ -136,5 +136,47 @@ describe('AC-O9 parseRecord nexusSession', () => {
   ])('drops %j', (bad) => {
     expect(parse(bad)).not.toBeNull();
     expect(parse(bad)).not.toHaveProperty('nexusSession');
+  });
+});
+
+describe('QA-008 every pane of a session counts', () => {
+  const multi = parsePanes(
+    ['nx-0123abcd 500 /dev/ttys010', 'nx-0123abcd 510 /dev/ttys012'].join('\n'),
+  );
+  it('keeps all panes per session', () => {
+    expect(multi.get('nx-0123abcd')).toEqual([
+      { panePid: 500, paneTty: '/dev/ttys010' },
+      { panePid: 510, paneTty: '/dev/ttys012' },
+    ]);
+  });
+  it('owns a descendant of the second pane', () => {
+    const tree = new Map([[820, 510]]);
+    expect(classifyOwned({ pid: 820, tty: '' }, multi, tree)).toBe('nx-0123abcd');
+  });
+  it('owns by the second pane tty', () => {
+    expect(classifyOwned({ tty: '/dev/ttys012' }, multi, new Map())).toBe('nx-0123abcd');
+  });
+});
+
+describe('QA-004 parseProcessParents', () => {
+  it('parses `ps -axo pid=,ppid=` output and drops junk', () => {
+    const out = '  1     0\n 500     1\n 700   500\nbad line\n 12 x\n';
+    expect(parseProcessParents(out)).toEqual(
+      new Map([
+        [1, 0],
+        [500, 1],
+        [700, 500],
+      ]),
+    );
+  });
+});
+
+describe('QA-013 panesKey', () => {
+  it('is stable for equal mappings and differs when a pane changes', () => {
+    const a = parsePanes('nx-0123abcd 500 /dev/ttys010');
+    const same = parsePanes('nx-0123abcd 500 /dev/ttys010');
+    const moved = parsePanes('nx-0123abcd 501 /dev/ttys010');
+    expect(panesKey(a)).toBe(panesKey(same));
+    expect(panesKey(a)).not.toBe(panesKey(moved));
   });
 });

@@ -209,7 +209,8 @@ export interface IpcDeps {
   /** Owned (Nexus tmux) records must never reach the Terminal.app `focus`/`closeTty` paths. */
   routeOf?: (record: SessionRecord) => ActionTarget;
   ownedFocus?: (session: string) => Promise<FocusResult | 'unsupported'>;
-  ownedClose?: (session: string) => Promise<'closed' | 'unsupported'>;
+  /** `gone`: no such session any more. `cancelled`: the user declined; the card stays. */
+  ownedClose?: (session: string) => Promise<'closed' | 'unsupported' | 'gone' | 'cancelled'>;
   dismiss: (id: string, key: DismissKey) => void;
   settings: () => SettingsView;
   setSetting: (key: SettingKey, value: boolean) => void;
@@ -391,7 +392,8 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       if (session) {
         if (deps.isGone?.(record.sessionId)) return hide();
         const result = (await deps.ownedClose?.(session)) ?? 'unsupported';
-        return result === 'closed' ? 'closed' : hide();
+        if (result === 'closed') return 'closed';
+        return result === 'cancelled' ? 'cancelled' : hide();
       }
       if (!record.tty || deps.isGone?.(record.sessionId) || !deps.confirmClose || !deps.closeTty)
         return hide();

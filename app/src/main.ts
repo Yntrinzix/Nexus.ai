@@ -46,7 +46,7 @@ import {
   remember,
   sameLedger,
 } from './core/lineage';
-import { classifyOwned, type OwnedPane, routeTarget } from './core/owned';
+import { classifyOwned, type OwnedPanes, panesKey, routeTarget } from './core/owned';
 import type { SessionRecord } from './core/record';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
@@ -115,15 +115,19 @@ const notifying = new Set<string>();
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 let win: BrowserWindow | null = null;
-/** tmux session -> pane pid/tty and the process tree, refreshed by the embedded terminal. */
-let ownedPanes: ReadonlyMap<string, OwnedPane> = new Map();
-const processParents: ReadonlyMap<number, number> = new Map();
+/** tmux session -> panes and the process tree, refreshed by the embedded terminal. */
+let ownedPanes: OwnedPanes = new Map();
+let processParents: ReadonlyMap<number, number> = new Map();
 const embedded = createEmbeddedTerminal({
   getWindow: () => win,
   log,
-  onPanes: (panes) => {
+  onOwned: ({ panes, parents }) => {
+    const changed = panesKey(panes) !== panesKey(ownedPanes);
     ownedPanes = panes;
-    log('terminal.panes', { count: ownedPanes.size });
+    processParents = parents;
+    if (!changed) return;
+    log('terminal.panes', { count: panes.size });
+    render();
   },
   // Approved env names come from settings once that UI exists.
   approvedEnv: () => [],
@@ -355,8 +359,8 @@ const closeNotification = (id: string, reason: string) => {
 const routeOf = (record: SessionRecord) =>
   routeTarget(record, classifyOwned(record, ownedPanes, processParents));
 
-const ownedFocus = async (_session: string): Promise<'unsupported'> => 'unsupported';
-const ownedClose = async (_session: string): Promise<'unsupported'> => 'unsupported';
+const ownedFocus = (session: string) => embedded.focus(session);
+const ownedClose = (session: string) => embedded.close(session);
 
 const isFrontmost = async (record: SessionRecord) => {
   if (adapter.permission !== 'granted' || !record.tty) return false;
@@ -992,7 +996,7 @@ const start = () => {
     }, DUE_TICK_MS),
     setInterval(render, AGE_TICK_MS),
     setInterval(discover, DISCOVERY_MS),
-    setInterval(() => void embedded.refreshPanes(), DISCOVERY_MS),
+    setInterval(() => void embedded.refresh(), DISCOVERY_MS),
   ];
 
   // After wake, the first scan only seeds the scheduler (AC20).

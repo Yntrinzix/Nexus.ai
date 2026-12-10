@@ -50,11 +50,34 @@ export const createPtySession = (opts: {
   };
 };
 
-export type PasteDecision = { action: 'allow' | 'confirm'; text: string };
-const BRACKETED_PASTE_MARKERS = new RegExp(`${String.fromCharCode(27)}\\[20[01]~`, 'g');
+export type PasteDecision = { action: 'allow' | 'confirm'; text: string; stripped?: true };
 
-/** Strips bracketed-paste markers (a pasted \x1b[201~ could end the paste early); newlines need confirm. */
+const BRACKETED_PASTE_MARKERS = new RegExp(`${String.fromCharCode(27)}\\[20[01]~`, 'g');
+// ESC, C0 (except tab, LF, CR), DEL and the 8-bit C1 range, which some terminals read as escapes.
+const CONTROLS = new RegExp(
+  `[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}${String.fromCharCode(127)}-${String.fromCharCode(159)}]`,
+  'g',
+);
+
+/**
+ * Strips bracketed-paste markers to a fixpoint (removing one can rebuild another), then every
+ * other control character. Newlines, any control char, or a marker that needed a second pass
+ * all require main-process confirmation.
+ */
 export const classifyPaste = (raw: string): PasteDecision => {
-  const text = raw.replace(BRACKETED_PASTE_MARKERS, '');
-  return { action: /[\r\n]/.test(text) ? 'confirm' : 'allow', text };
+  let text = raw;
+  let passes = 0;
+  for (let next = text.replace(BRACKETED_PASTE_MARKERS, ''); next !== text; ) {
+    text = next;
+    passes += 1;
+    next = text.replace(BRACKETED_PASTE_MARKERS, '');
+  }
+  const clean = text.replace(CONTROLS, '');
+  const stripped = clean !== text || passes > 1;
+  const confirm = stripped || /[\r\n]/.test(clean);
+  return {
+    action: confirm ? 'confirm' : 'allow',
+    text: clean,
+    ...(stripped ? { stripped: true as const } : {}),
+  };
 };

@@ -88,3 +88,35 @@ describe('AC-T6 paste helper', () => {
     expect(evil.action).toBe('confirm');
   });
 });
+
+describe('SEC-1 paste controls', () => {
+  it('nested marker that rebuilds itself is stripped to nothing and needs confirm', () => {
+    const d = classifyPaste('\x1b[20\x1b[201~1~evil');
+    expect(d.text).toBe('evil');
+    expect(d.action).toBe('confirm');
+  });
+  it('strips ESC and C0 controls other than tab/newline/CR, and confirms', () => {
+    const d = classifyPaste('a\x1b]0;title\x07b\x00c\x7fd');
+    const bad = [...d.text].filter((ch) => {
+      const c = ch.charCodeAt(0);
+      return c === 127 || (c < 32 && c !== 9 && c !== 10 && c !== 13);
+    });
+    expect(bad).toEqual([]);
+    expect(d.text).toBe('a]0;titlebcd');
+    expect(d.action).toBe('confirm');
+  });
+  it('strips C1 controls (8-bit CSI) too', () => {
+    const d = classifyPaste('x\u009b31my');
+    expect(d.text).toBe('x31my');
+    expect(d.action).toBe('confirm');
+  });
+  it('keeps tab, and a lone control-free tab line is still allowed', () => {
+    expect(classifyPaste('a\tb')).toEqual({ action: 'allow', text: 'a\tb' });
+  });
+  it('a result never contains an ESC, whatever the input', () => {
+    for (const t of ['\x1b', '\x1b\x1b[201~', '\x1b[2\x1b[200~00~', '[20\x1b[200~1~']) {
+      expect(classifyPaste(t).text).not.toContain('\x1b');
+      expect(classifyPaste(t).text).not.toContain('\x1b[201~');
+    }
+  });
+});

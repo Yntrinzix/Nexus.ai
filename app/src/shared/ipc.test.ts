@@ -441,6 +441,29 @@ describe('createIpcHandlers', () => {
       expect(openCommand).not.toHaveBeenCalled();
     });
 
+    it('QA-010 a declined owned close keeps the card; a gone session hides it', async () => {
+      const { deps } = owned();
+      const closeTty = vi.fn(async () => 'closed' as const);
+      const confirmClose = vi.fn(async () => 'close' as const);
+      const cancelled = createIpcHandlers({
+        ...deps,
+        closeTty,
+        confirmClose,
+        ownedClose: async () => 'cancelled' as const,
+      });
+      expect(await cancelled.closeSession('o')).toBe('cancelled');
+      expect(deps.dismiss).not.toHaveBeenCalled();
+      const gone = createIpcHandlers({
+        ...deps,
+        closeTty,
+        confirmClose,
+        ownedClose: async () => 'gone' as const,
+      });
+      expect(await gone.closeSession('o')).toBe('hidden');
+      expect(deps.dismiss).toHaveBeenCalledTimes(1);
+      expect(confirmClose).not.toHaveBeenCalled();
+    });
+
     it('close never calls closeTty, even when the owned close is unsupported', async () => {
       const { deps } = owned();
       const closeTty = vi.fn(async () => 'closed' as const);

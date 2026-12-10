@@ -291,6 +291,24 @@ describe('watcher sweep', () => {
     expect(await files()).toContain(`${A}.json`);
   });
 
+  // QA-005: owned records have no tty, so the tty probe can never see them die.
+  it('QA-005: an owned record (tty empty) with a dead pid is gone', async () => {
+    await put(A, { tty: '', nexusSession: 'nx-0123abcd' });
+    const { probes } = fakeProbes({ alive: false });
+    const w = make(probes, false);
+    await w.poll();
+    await w.sweep();
+    expect(last()?.goneIds.has(A)).toBe(true);
+  });
+  it('QA-005: an owned record with a live pid is not gone', async () => {
+    await put(A, { tty: '', nexusSession: 'nx-0123abcd', started: 0 });
+    const { probes } = fakeProbes({ alive: true });
+    const w = make(probes, false);
+    await w.poll();
+    await w.sweep();
+    expect(last()?.goneIds.has(A)).toBe(false);
+  });
+
   // Risk: reaping removes locks or other files (AC11).
   it('AC10/AC11: reap=true deletes only <id>.json; lock and every other file survive', async () => {
     await put(A);
