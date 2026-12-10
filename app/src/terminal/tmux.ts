@@ -1,8 +1,3 @@
-/** STUB: red phase. */
-const notImplemented = (): never => {
-  throw new Error('not implemented');
-};
-
 /** execFile-style runner. Resolves {stdout}; rejects with an Error carrying `code` and `stderr`. */
 export type TmuxRunner = (file: string, args: string[]) => Promise<{ stdout: string }>;
 
@@ -16,43 +11,148 @@ export type DirCheck = { ok: true } | { ok: false; reason: string };
 export type TmuxResolution = { state: 'ready'; path: string } | { state: 'tmux-missing' };
 
 export const SESSION_NAME = /^nx-[0-9a-f]{8}$/;
-export const makeSessionName = (_randomBytes: (n: number) => Uint8Array): string =>
-  notImplemented();
-export const resolveTmux = (_deps: {
+
+export const makeSessionName = (randomBytes: (n: number) => Uint8Array): string =>
+  `nx-${Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+
+export const resolveTmux = (deps: {
   exists: (p: string) => boolean;
   pathEnv: string;
-}): TmuxResolution => notImplemented();
+}): TmuxResolution => {
+  const candidates = [
+    '/opt/homebrew/bin/tmux',
+    '/usr/local/bin/tmux',
+    ...deps.pathEnv
+      .split(':')
+      .filter(Boolean)
+      .map((d) => `${d}/tmux`),
+  ];
+  const path = candidates.find((p) => deps.exists(p));
+  return path ? { state: 'ready', path } : { state: 'tmux-missing' };
+};
+
 export const checkSocketDir = (
-  _dir: string,
-  _fs: { lstatSync: (p: string) => DirStat },
-  _uid: number,
-): DirCheck => notImplemented();
+  dir: string,
+  fs: { lstatSync: (p: string) => DirStat },
+  uid: number,
+): DirCheck => {
+  let st: DirStat;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return { ok: false, reason: 'socket directory missing' };
+  }
+  if (st.isSymbolicLink()) return { ok: false, reason: 'socket directory is a symlink' };
+  if (!st.isDirectory()) return { ok: false, reason: 'socket path is not a directory' };
+  if (st.uid !== uid) return { ok: false, reason: 'socket directory has the wrong owner' };
+  if ((st.mode & 0o777) !== 0o700) return { ok: false, reason: 'socket directory is not 0700' };
+  return { ok: true };
+};
+
 /** Base argv for every tmux call: -f /dev/null -S <socket>. */
-export const baseArgs = (_socket: string): string[] => notImplemented();
-/** One argv per explicit option set on the server/session. */
-export const optionCommands = (_socket: string, _session: string): string[][] => notImplemented();
-export const newSessionArgv = (_o: {
+export const baseArgs = (socket: string): string[] => ['-f', '/dev/null', '-S', socket];
+
+/**
+ * One argv per explicit option. update-environment is sent as a single command string because
+ * tmux only parses `""` as an empty value in that form; as a bare argv element it would be literal quotes.
+ */
+export const optionCommands = (socket: string, _session: string): string[][] =>
+  [
+    ['set-option', '-g', 'status', 'off'],
+    ['set-option', '-g', 'mouse', 'on'],
+    ['set-option', '-s', 'set-clipboard', 'off'],
+    ['set-option', '-g', 'allow-passthrough', 'off'],
+    ['set-option', '-g', 'allow-rename', 'off'],
+    ['set-option -g update-environment ""'],
+  ].map((cmd) => [...baseArgs(socket), ...cmd]);
+
+export const newSessionArgv = (o: {
   socket: string;
   session: string;
   cwd: string;
   command: 'cortex' | 'copilot';
-}): string[] => notImplemented();
-export const attachArgv = (_socket: string, _session: string): string[] => notImplemented();
-export const latestSession = (_o: {
+}): string[] => [
+  ...baseArgs(o.socket),
+  'new-session',
+  '-d',
+  '-s',
+  o.session,
+  '-c',
+  o.cwd,
+  'zsh',
+  '-l',
+  '-i',
+  '-c',
+  o.command,
+];
+
+export const attachArgv = (socket: string, session: string): string[] => [
+  ...baseArgs(socket),
+  'attach-session',
+  '-t',
+  session,
+];
+
+const stderrOf = (e: unknown): string => String((e as { stderr?: unknown })?.stderr ?? '');
+const isNoServer = (e: unknown): boolean =>
+  (e as { code?: unknown })?.code === 'ECONNREFUSED' || /no server running/i.test(stderrOf(e));
+
+const listSessions = (run: TmuxRunner, tmux: string, socket: string) =>
+  run(tmux, [...baseArgs(socket), 'list-sessions', '-F', '#{session_name} #{session_activity}']);
+
+export const latestSession = async (o: {
   run: TmuxRunner;
   tmux: string;
   socket: string;
-}): Promise<string | null> => notImplemented();
-export const recoverStaleSocket = (_o: {
+}): Promise<string | null> => {
+  let stdout: string;
+  try {
+    ({ stdout } = await listSessions(o.run, o.tmux, o.socket));
+  } catch (e) {
+    if (isNoServer(e)) return null;
+    throw e;
+  }
+  let best: { name: string; activity: number } | null = null;
+  for (const line of stdout.split('\n')) {
+    const [name = '', activity = ''] = line.trim().split(' ');
+    if (!SESSION_NAME.test(name)) continue;
+    const n = Number(activity);
+    if (!best || n > best.activity) best = { name, activity: n };
+  }
+  return best?.name ?? null;
+};
+
+/** Only a definitive "no server" answer from tmux allows removing the socket file. */
+export const recoverStaleSocket = async (o: {
   run: TmuxRunner;
   tmux: string;
   socket: string;
   unlink: (p: string) => void;
-}): Promise<'live' | 'removed' | 'none'> => notImplemented();
-export const closeCard = (_o: {
+}): Promise<'live' | 'removed' | 'none'> => {
+  try {
+    await listSessions(o.run, o.tmux, o.socket);
+    return 'live';
+  } catch (e) {
+    if (!isNoServer(e)) throw e;
+  }
+  try {
+    o.unlink(o.socket);
+  } catch (e) {
+    if ((e as { code?: unknown })?.code === 'ENOENT') return 'none';
+    throw e;
+  }
+  return 'removed';
+};
+
+export const closeCard = async (o: {
   run: TmuxRunner;
   tmux: string;
   socket: string;
   session: string;
   confirm: () => boolean | Promise<boolean>;
-}): Promise<boolean> => notImplemented();
+}): Promise<boolean> => {
+  if (!SESSION_NAME.test(o.session)) return false;
+  if (!(await o.confirm())) return false;
+  await o.run(o.tmux, [...baseArgs(o.socket), 'kill-session', '-t', o.session]);
+  return true;
+};

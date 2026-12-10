@@ -83,7 +83,8 @@ describe('AC-T3 env allowlist', () => {
       names.map((name) => ({ name })),
       SESSION,
     );
-    for (const n of names) expect(env).not.toHaveProperty(n);
+    // `in` instead of toHaveProperty: vitest 5.1.2 throws on an empty path
+    for (const n of names) expect(n in env).toBe(false);
     expect(rejected).toEqual(expect.arrayContaining(names));
   });
   it('AC-T3.8 approved names cannot override NEXUS_OWNED / NEXUS_SESSION', () => {

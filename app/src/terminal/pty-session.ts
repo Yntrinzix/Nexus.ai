@@ -1,7 +1,4 @@
-/** STUB: red phase. */
-const notImplemented = (): never => {
-  throw new Error('not implemented');
-};
+import { isInputPayload, isResizePayload } from '../shared/terminal-ipc';
 
 export interface PtyLike {
   write: (data: string) => void;
@@ -27,7 +24,7 @@ export interface PtySession {
   /** Detach = kill only the attach pty. */
   detach: () => void;
 }
-export const createPtySession = (_opts: {
+export const createPtySession = (opts: {
   factory: PtyFactory;
   file: string;
   args: string[];
@@ -35,7 +32,25 @@ export const createPtySession = (_opts: {
   cwd: string;
   cols: number;
   rows: number;
-}): PtySession => notImplemented();
+}): PtySession => {
+  const pty = opts.factory(opts);
+  return {
+    write: (data) => {
+      if (isInputPayload({ data })) pty.write(data as string);
+    },
+    resize: (cols, rows) => {
+      if (isResizePayload({ cols, rows })) pty.resize(cols as number, rows as number);
+    },
+    setVisible: (visible) => (visible ? pty.resume() : pty.pause()),
+    detach: () => pty.kill(),
+  };
+};
 
 export type PasteDecision = { action: 'allow' | 'confirm'; text: string };
-export const classifyPaste = (_text: string): PasteDecision => notImplemented();
+const BRACKETED_PASTE_MARKERS = new RegExp(`${String.fromCharCode(27)}\\[20[01]~`, 'g');
+
+/** Strips bracketed-paste markers (a pasted \x1b[201~ could end the paste early); newlines need confirm. */
+export const classifyPaste = (raw: string): PasteDecision => {
+  const text = raw.replace(BRACKETED_PASTE_MARKERS, '');
+  return { action: /[\r\n]/.test(text) ? 'confirm' : 'allow', text };
+};

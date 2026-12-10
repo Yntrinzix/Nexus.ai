@@ -1,8 +1,4 @@
-/** Renderer -> main channels for the embedded terminal. STUB: red phase, nothing implemented. */
-const notImplemented = (): never => {
-  throw new Error('not implemented');
-};
-
+/** Renderer -> main channels for the embedded terminal. No spawn, kill or generic invoke exists. */
 export const TERM_CH = {
   input: 'term:input',
   resize: 'term:resize',
@@ -13,11 +9,28 @@ export const TERM_CH = {
 export const MAX_INPUT = 64 * 1024;
 export const MAX_COPY = 1024 * 1024;
 
-export const isInputPayload = (_v: unknown): _v is { data: string } => notImplemented();
-export const isResizePayload = (_v: unknown): _v is { cols: number; rows: number } =>
-  notImplemented();
-export const isDetachPayload = (_v: unknown): boolean => notImplemented();
-export const isCopyPayload = (_v: unknown): _v is { text: string } => notImplemented();
+/** A plain object with exactly the given own keys (rejects arrays, Maps, Dates, inherited props). */
+const isExactObject = (v: unknown, keys: string[]): v is Record<string, unknown> => {
+  if (typeof v !== 'object' || v === null) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const own = Object.keys(v);
+  return own.length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+};
+
+const inRange = (n: unknown, min: number, max: number): n is number =>
+  typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+
+export const isInputPayload = (v: unknown): v is { data: string } =>
+  isExactObject(v, ['data']) && typeof v.data === 'string' && v.data.length <= MAX_INPUT;
+
+export const isResizePayload = (v: unknown): v is { cols: number; rows: number } =>
+  isExactObject(v, ['cols', 'rows']) && inRange(v.cols, 10, 500) && inRange(v.rows, 2, 200);
+
+export const isDetachPayload = (v: unknown): boolean => v === undefined;
+
+export const isCopyPayload = (v: unknown): v is { text: string } =>
+  isExactObject(v, ['text']) && typeof v.text === 'string' && v.text.length <= MAX_COPY;
 
 export interface TerminalSenderEvent {
   sender: { id: number };
@@ -26,8 +39,14 @@ export interface TerminalSenderEvent {
 export interface TerminalViewLike {
   webContents: { id: number; mainFrame: { url: string } };
 }
+
 export const isTerminalSender = (
-  _event: TerminalSenderEvent,
-  _view: TerminalViewLike | null,
-  _terminalUrl: string,
-): boolean => notImplemented();
+  event: TerminalSenderEvent,
+  view: TerminalViewLike | null,
+  terminalUrl: string,
+): boolean =>
+  view !== null &&
+  event.sender.id === view.webContents.id &&
+  event.senderFrame !== null &&
+  event.senderFrame === view.webContents.mainFrame &&
+  event.senderFrame.url === terminalUrl;
