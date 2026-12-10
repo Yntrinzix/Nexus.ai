@@ -11,6 +11,7 @@ import {
 } from '../core/brief';
 import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
+import type { ActionTarget } from '../core/owned';
 import type { SessionRecord } from '../core/record';
 import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
 import type { TreeGraph } from '../core/tree';
@@ -205,6 +206,10 @@ export interface IpcDeps {
   /** Dead pid + detached tty: its tty may now belong to an unrelated tab. */
   isGone?: (id: string) => boolean;
   focus: (tty: string) => Promise<FocusResult>;
+  /** Owned (Nexus tmux) records must never reach the Terminal.app `focus`/`closeTty` paths. */
+  routeOf?: (record: SessionRecord) => ActionTarget;
+  ownedFocus?: (session: string) => Promise<FocusResult | 'unsupported'>;
+  ownedClose?: (session: string) => Promise<'closed' | 'unsupported'>;
   dismiss: (id: string, key: DismissKey) => void;
   settings: () => SettingsView;
   setSetting: (key: SettingKey, value: boolean) => void;
@@ -276,11 +281,20 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     const opened = await deps.openCommand(command);
     return opened === 'opened' ? 'reopened' : opened;
   };
+  const owned = (record: SessionRecord) => {
+    const target = deps.routeOf?.(record);
+    return target?.kind === 'owned' ? target.session : undefined;
+  };
   return {
     focusSession: async (id: unknown): Promise<FocusReply> => {
       const record = isSessionId(id) ? deps.record(id) : undefined;
       if (!record) return 'invalid';
       if (deps.isGone?.(record.sessionId)) return 'not-found';
+      const session = owned(record);
+      if (session) {
+        const result = (await deps.ownedFocus?.(session)) ?? 'unsupported';
+        return result === 'unsupported' ? 'not-found' : result;
+      }
       return record.tty ? deps.focus(record.tty) : 'not-found';
     },
     /** Main builds the command from its own record, so the renderer never chooses clipboard text. */
@@ -360,6 +374,12 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         deps.dismiss(record.sessionId, dismissKey(record));
         return 'hidden';
       };
+      const session = owned(record);
+      if (session) {
+        if (deps.isGone?.(record.sessionId)) return hide();
+        const result = (await deps.ownedClose?.(session)) ?? 'unsupported';
+        return result === 'closed' ? 'closed' : hide();
+      }
       if (!record.tty || deps.isGone?.(record.sessionId) || !deps.confirmClose || !deps.closeTty)
         return hide();
       const choice = await deps.confirmClose(record);
@@ -378,7 +398,7 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       await deps.writeHandover?.(record);
       const opened = await deps.openCommand(command);
       if (opened !== 'opened') return opened;
-      const live = record.tty !== '' && !deps.isGone?.(record.sessionId);
+      const live = record.tty !== '' && !owned(record) && !deps.isGone?.(record.sessionId);
       if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
       if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
       return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';

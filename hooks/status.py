@@ -156,6 +156,17 @@ def ttys(pid):
     return t, t
 
 
+def nexus_session():
+    """The Nexus-owned tmux session name from the launch env, or "" when absent or malformed."""
+    name = os.environ.get("NEXUS_SESSION", "")
+    return name if re.fullmatch(r"nx-[0-9a-f]{8}", name) else ""
+
+
+def session_ttys(pid):
+    """Owned sessions run under tmux, so the ancestor walk would only find the terminal Nexus was launched from."""
+    return ("", "") if nexus_session() else ttys(pid)
+
+
 def tty_name(pid):
     """The tab's real terminal device."""
     return ttys(pid)[0]
@@ -458,7 +469,8 @@ def main(argv):
             cwd = field(p, "cwd") or os.getcwd()
             repo, branch, ticket = where(cwd)
             pid = agent_pid()
-            tty, inner = ttys(pid)
+            tty, inner = session_ttys(pid)
+            owned = nexus_session()
             rec = {
                 "agent": agent,
                 "sessionId": sid,
@@ -468,10 +480,12 @@ def main(argv):
                 "ticket": ticket,
                 "title": ticket,
                 "tty": tty,
-                "termSessionId": os.environ.get("TERM_SESSION_ID", ""),
+                "termSessionId": "" if owned else os.environ.get("TERM_SESSION_ID", ""),
                 "pid": pid,
                 "started": now,
             }
+            if owned:
+                rec["nexusSession"] = owned
             if inner and inner != tty:  # informational: the nested pty the agent actually runs on
                 rec["innerTty"] = inner
             if overlord_launch(os.environ.get("NEXUS_ROLE", "")):  # Nexus "Activate Overlord": pinned, not listed
@@ -489,7 +503,7 @@ def main(argv):
             pid = agent_pid()
             if pid and pid != rec.get("pid"):
                 rec["pid"] = pid
-                rec["tty"], inner = ttys(pid)
+                rec["tty"], inner = session_ttys(pid)
                 if inner and inner != rec["tty"]:
                     rec["innerTty"] = inner
         new = apply(rec, kind, p, now)

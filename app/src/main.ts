@@ -46,6 +46,7 @@ import {
   remember,
   sameLedger,
 } from './core/lineage';
+import { classifyOwned, type OwnedPane, routeTarget } from './core/owned';
 import type { SessionRecord } from './core/record';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
@@ -336,6 +337,16 @@ const closeNotification = (id: string, reason: string) => {
   log('notification.closing', { id, reason });
 };
 
+// Filled from `tmux list-panes` once the embedded terminal exists; until then the hook-written env classifies.
+const ownedPanes: ReadonlyMap<string, OwnedPane> = new Map();
+const processParents: ReadonlyMap<number, number> = new Map();
+
+const routeOf = (record: SessionRecord) =>
+  routeTarget(record, classifyOwned(record, ownedPanes, processParents));
+
+const ownedFocus = async (_session: string): Promise<'unsupported'> => 'unsupported';
+const ownedClose = async (_session: string): Promise<'unsupported'> => 'unsupported';
+
 const isFrontmost = async (record: SessionRecord) => {
   if (adapter.permission !== 'granted' || !record.tty) return false;
   return (await adapter.selectedTty()) === record.tty;
@@ -345,6 +356,12 @@ const onNotificationClick = async (id: string) => {
   const record = records.get(id);
   const gone = goneIds.has(id);
   log('notification.click', { id, hasRecord: Boolean(record), gone, tty: record?.tty ?? null });
+  const target = record && routeOf(record);
+  if (target?.kind === 'owned') {
+    const owned = await ownedFocus(target.session);
+    log('notification.focus', { id, result: owned });
+    return showWindow();
+  }
   if (!record || gone || !record.tty) return showWindow();
   const result = await adapter.focus(record.tty);
   log('notification.focus', { id, result });
@@ -502,6 +519,9 @@ const dismiss = (id: string, key: DismissKey) => {
 const handlers = createIpcHandlers({
   record: (id) => records.get(id),
   isGone: (id) => goneIds.has(id),
+  routeOf,
+  ownedFocus,
+  ownedClose,
   focus: async (tty) => {
     const result = await adapter.focus(tty);
     log('focus.result', { tty, result });
