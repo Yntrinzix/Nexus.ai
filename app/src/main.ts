@@ -74,7 +74,9 @@ import {
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab } from './terminal/close-tab';
+import { createEmbeddedTerminal } from './terminal/embedded';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
+import type { PaneInfo } from './terminal/tmux';
 import {
   listWorktrees,
   offerCleanup,
@@ -113,6 +115,22 @@ const notifying = new Set<string>();
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 let win: BrowserWindow | null = null;
+/**
+ * tmux session -> pane pid/tty for the embedded terminal. Under tmux the agent's ancestors never
+ * reach Nexus, so discovery has to join on this instead of walking pids. Placeholder: the join
+ * (with processParents) arrives with the owned-sessions work.
+ */
+let ownedPanes: ReadonlyMap<string, PaneInfo> = new Map();
+const embedded = createEmbeddedTerminal({
+  getWindow: () => win,
+  log,
+  onPanes: (panes) => {
+    ownedPanes = panes;
+    log('terminal.panes', { count: ownedPanes.size });
+  },
+  // Approved env names come from settings once that UI exists.
+  approvedEnv: () => [],
+});
 let helpWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let trayMenu: Menu | null = null;
@@ -290,6 +308,7 @@ const buildMenus = () => {
       },
       { role: 'fileMenu' },
       { role: 'editMenu' },
+      { label: 'Terminal', submenu: embedded.menu() },
       ...devTools,
       { role: 'windowMenu' },
       {
@@ -920,8 +939,11 @@ const start = () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
 
   registerIpc();
+  embedded.registerIpc();
   buildMenus();
   win = createWindow();
+  embedded.attachTo(win);
+  void embedded.launch();
   tray = createTray();
   render();
 
@@ -958,6 +980,7 @@ const start = () => {
     }, DUE_TICK_MS),
     setInterval(render, AGE_TICK_MS),
     setInterval(discover, DISCOVERY_MS),
+    setInterval(() => void embedded.refreshPanes(), DISCOVERY_MS),
   ];
 
   // After wake, the first scan only seeds the scheduler (AC20).
@@ -976,6 +999,7 @@ const start = () => {
 };
 
 const shutdown = () => {
+  embedded.shutdown();
   flushBounds();
   stopWatcher();
   stopBrief();

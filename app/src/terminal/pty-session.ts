@@ -25,6 +25,8 @@ export interface PtySession {
   detach: () => void;
 }
 export const createPtySession = (opts: {
+  onData?: (data: string) => void;
+  onExit?: (exitCode: number) => void;
   factory: PtyFactory;
   file: string;
   args: string[];
@@ -34,6 +36,8 @@ export const createPtySession = (opts: {
   rows: number;
 }): PtySession => {
   const pty = opts.factory(opts);
+  if (opts.onData) pty.onData(opts.onData);
+  if (opts.onExit) pty.onExit(opts.onExit);
   return {
     write: (data) => {
       if (isInputPayload({ data })) pty.write(data as string);

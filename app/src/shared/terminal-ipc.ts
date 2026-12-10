@@ -50,3 +50,15 @@ export const isTerminalSender = (
   event.senderFrame !== null &&
   event.senderFrame === view.webContents.mainFrame &&
   event.senderFrame.url === terminalUrl;
+
+/** Main -> renderer pushes. The renderer can answer only through TERM_CH. */
+export const TERM_PUSH = {
+  data: 'term:data',
+  state: 'term:state',
+  paste: 'term:paste',
+} as const;
+
+export interface TermState {
+  attached: boolean;
+  label: string;
+}

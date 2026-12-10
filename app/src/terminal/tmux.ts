@@ -79,6 +79,11 @@ export const newSessionArgv = (o: {
   o.session,
   '-c',
   o.cwd,
+  // The server's own environment belongs to its first session, so each session gets its identity here.
+  '-e',
+  'NEXUS_OWNED=1',
+  '-e',
+  `NEXUS_SESSION=${o.session}`,
   'zsh',
   '-l',
   '-i',
@@ -155,4 +160,28 @@ export const closeCard = async (o: {
   if (!(await o.confirm())) return false;
   await o.run(o.tmux, [...baseArgs(o.socket), 'kill-session', '-t', o.session]);
   return true;
+};
+
+export const listPanesArgv = (socket: string): string[] => [
+  ...baseArgs(socket),
+  'list-panes',
+  '-a',
+  '-F',
+  '#{session_name} #{pane_pid} #{pane_tty}',
+];
+
+export interface PaneInfo {
+  pid: number;
+  tty: string;
+}
+
+/** First pane per Nexus session; ignores sessions that are not nx-<8hex> and malformed lines. */
+export const parsePanes = (stdout: string): Map<string, PaneInfo> => {
+  const panes = new Map<string, PaneInfo>();
+  for (const line of stdout.split('\n')) {
+    const [name = '', pid = '', tty = ''] = line.trim().split(' ');
+    if (!SESSION_NAME.test(name) || !/^\d+$/.test(pid) || !/^\/dev\/ttys\d+$/.test(tty)) continue;
+    if (!panes.has(name)) panes.set(name, { pid: Number(pid), tty });
+  }
+  return panes;
 };

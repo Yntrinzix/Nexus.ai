@@ -6,6 +6,8 @@ directories:
 files:
   - build/**/*
   - package.json
+asarUnpack:
+  - node_modules/node-pty/**
 mac:
   target: dir
   category: public.app-category.developer-tools
