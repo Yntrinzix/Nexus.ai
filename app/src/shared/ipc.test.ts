@@ -412,6 +412,35 @@ describe('createIpcHandlers', () => {
       expect(deps.focus).not.toHaveBeenCalled();
     });
 
+    it('AC-O9 opening an owned session focuses it, never resumes it in a Terminal tab', async () => {
+      const { deps } = owned();
+      const openCommand = vi.fn(async () => 'opened' as const);
+      const ownedFocus = vi.fn(async () => 'ok' as const);
+      const h = createIpcHandlers({
+        ...deps,
+        openCommand,
+        ownedFocus,
+        ledgerInfo: () => ({ agent: 'cortex', cwd: '/w' }),
+      });
+      expect(await h.openSession('o')).toBe('focused');
+      expect(ownedFocus).toHaveBeenCalledWith('nx-0123abcd');
+      expect(deps.focus).not.toHaveBeenCalled();
+      expect(openCommand).not.toHaveBeenCalled();
+    });
+
+    it('AC-O9 an owned session whose focus is unsupported is not duplicated in Terminal', async () => {
+      const { deps } = owned();
+      const openCommand = vi.fn(async () => 'opened' as const);
+      const h = createIpcHandlers({
+        ...deps,
+        openCommand,
+        ownedFocus: async () => 'unsupported' as const,
+        ledgerInfo: () => ({ agent: 'cortex', cwd: '/w' }),
+      });
+      expect(await h.openSession('o')).toBe('unknown');
+      expect(openCommand).not.toHaveBeenCalled();
+    });
+
     it('close never calls closeTty, even when the owned close is unsupported', async () => {
       const { deps } = owned();
       const closeTty = vi.fn(async () => 'closed' as const);

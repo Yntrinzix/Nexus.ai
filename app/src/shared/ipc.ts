@@ -269,8 +269,22 @@ export interface IpcDeps {
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
 export const createIpcHandlers = (deps: IpcDeps) => {
+  const owned = (record: SessionRecord) => {
+    const target = deps.routeOf?.(record);
+    return target?.kind === 'owned' ? target.session : undefined;
+  };
+  /** A live owned session is focused in Nexus; it is never resumed or focused as a Terminal tab. */
+  const focusOwned = async (live: SessionRecord | undefined): Promise<ParentReply | undefined> => {
+    const session = live && !deps.isGone?.(live.sessionId) ? owned(live) : undefined;
+    if (!session) return undefined;
+    const result = (await deps.ownedFocus?.(session)) ?? 'unsupported';
+    if (result === 'ok') return 'focused';
+    return result === 'denied' ? 'denied' : 'unknown';
+  };
   const openOrResume = async (id: string, info: ParentInfo): Promise<ParentReply> => {
     const live = deps.record(id);
+    const ownedReply = await focusOwned(live);
+    if (ownedReply) return ownedReply;
     if (live?.tty && !deps.isGone?.(live.sessionId)) {
       const result = await deps.focus(live.tty);
       if (result === 'ok') return 'focused';
@@ -280,10 +294,6 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     if (!command || !deps.openCommand) return 'unknown';
     const opened = await deps.openCommand(command);
     return opened === 'opened' ? 'reopened' : opened;
-  };
-  const owned = (record: SessionRecord) => {
-    const target = deps.routeOf?.(record);
-    return target?.kind === 'owned' ? target.session : undefined;
   };
   return {
     focusSession: async (id: unknown): Promise<FocusReply> => {
@@ -341,6 +351,9 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         : undefined;
       if (!saved) return 'invalid';
       const live = deps.record(saved.id);
+      const ownedReply = await focusOwned(live);
+      if (ownedReply === 'focused' || ownedReply === 'denied') return ownedReply;
+      if (ownedReply) return 'error';
       if (live?.tty && !deps.isGone?.(live.sessionId)) {
         const result = await deps.focus(live.tty);
         if (result === 'ok') return 'focused';
