@@ -123,7 +123,13 @@ describe('AC-T10 tmux argv and options', () => {
     expect(text).toMatch(/set-clipboard off/);
     expect(text).toMatch(/allow-passthrough off/);
     expect(text).toMatch(/allow-rename off/);
-    expect(text).toMatch(/update-environment ""/);
+    expect(optionCommands(SOCK, 'nx-0123abcd')).toContainEqual([
+      ...baseArgs(SOCK),
+      'set-option',
+      '-g',
+      'update-environment',
+      '',
+    ]);
     // QA-008: no prefix means a pane can't split itself into a pane Nexus never mapped.
     expect(text).toMatch(/prefix None/);
     expect(text).toMatch(/prefix2 None/);

@@ -47,10 +47,7 @@ export const checkSocketDir = (
 /** Base argv for every tmux call: -f /dev/null -S <socket>. */
 export const baseArgs = (socket: string): string[] => ['-f', '/dev/null', '-S', socket];
 
-/**
- * One argv per explicit option. update-environment is sent as a single command string because
- * tmux only parses `""` as an empty value in that form; as a bare argv element it would be literal quotes.
- */
+/** One argv per explicit option. An empty argv element is how tmux gets an empty value (verified on tmux 3.8a). */
 export const optionCommands = (socket: string, _session: string): string[][] =>
   [
     ['set-option', '-g', 'status', 'off'],
@@ -61,7 +58,7 @@ export const optionCommands = (socket: string, _session: string): string[][] =>
     // No prefix key: a pane can't split or open windows that Nexus would never map to a session.
     ['set-option', '-g', 'prefix', 'None'],
     ['set-option', '-g', 'prefix2', 'None'],
-    ['set-option -g update-environment ""'],
+    ['set-option', '-g', 'update-environment', ''],
   ].map((cmd) => [...baseArgs(socket), ...cmd]);
 
 export const newSessionArgv = (o: {

@@ -1,14 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { createServer } from 'node:net';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -106,14 +97,12 @@ describe.skipIf(!tmuxPath)('AC-T14 real tmux integration', () => {
 
   it('AC-T14.7 stale socket (dead server) is recovered and removed', async () => {
     const stale = join(dir, 's', 'stale.sock');
-    // A bound-then-abandoned unix socket file: nothing is listening.
-    await new Promise<void>((resolve) => {
-      const srv = createServer().listen(stale, () => {
-        // close() unlinks on some platforms; recreate a plain file path as fallback
-        srv.close(() => resolve());
-      });
-    });
-    if (!existsSync(stale)) writeFileSync(stale, '');
+    // A bound-then-abandoned unix socket file: nothing is listening. Node's close() unlinks it, so bind from python.
+    execFileSync('python3', [
+      '-c',
+      'import socket,sys;s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.close()',
+      stale,
+    ]);
     const r = await recoverStaleSocket({ run, tmux, socket: stale, unlink: unlinkSync });
     expect(r).toBe('removed');
     expect(existsSync(stale)).toBe(false);
