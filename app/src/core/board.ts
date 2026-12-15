@@ -46,6 +46,8 @@ export interface RowView {
   contextLong: boolean;
   /** The title is Archangel's own, set in Nexus. */
   customTitle: boolean;
+  /** "4m" since Nexus resumed this session in its own terminal; '' when it did not. */
+  resumedAgo: string;
 }
 
 export interface DismissKey {
@@ -221,6 +223,7 @@ const toRow = (record: SessionRecord, now: number, settings: BoardSettings): Row
     inState: gone ? '' : inStateDuration(record, now, displayState(record, now, settings)),
     knowledgeAgo: since(record.knowledgeSavedAt, now),
     docsAgo: since(record.docsUpdatedAt, now),
+    resumedAgo: since(record.resumedAt, now),
     facts: settings.facts?.get(record.sessionId) ?? null,
     verifiedAgo: since(settings.facts?.get(record.sessionId)?.verifiedAt ?? undefined, now),
     ...lineageView(record, settings),

@@ -65,6 +65,8 @@ export interface RowModel {
   knowledgeAgo: string;
   docsAgo: string;
   verifiedAgo: string;
+  /** "4m" since Nexus resumed it in its own terminal; '' when it did not. */
+  resumedAgo: string;
   facts: SessionFacts | null;
   parent: RowView['parent'];
   ancestors: string[];
@@ -128,6 +130,7 @@ export const rowModel = (row: RowView, notFoundIds: ReadonlySet<string>): RowMod
     knowledgeAgo: row.knowledgeAgo,
     docsAgo: row.docsAgo,
     verifiedAgo: row.verifiedAgo,
+    resumedAgo: row.resumedAgo,
     facts: row.facts,
     parent: row.parent,
     ancestors: row.ancestors,

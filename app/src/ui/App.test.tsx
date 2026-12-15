@@ -51,6 +51,7 @@ const row = (id: string, over: Partial<RowView> = {}): RowView => ({
   resume: '',
   inState: '',
   knowledgeAgo: '',
+  resumedAgo: '',
   docsAgo: '',
   facts: null,
   verifiedAgo: '',
@@ -97,6 +98,7 @@ const setup = async (startOn: string | null = 'Sessions') => {
     openSession: vi.fn(async (_id: string): Promise<ParentReply> => 'focused'),
     renameSession: vi.fn(async (_id: string, _title: string) => true),
     branchSession: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
+    startFresh: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
     newSession: vi.fn(async (_agent: string): Promise<BranchReply> => 'opened'),
     listDocs: vi.fn(
       async (_id: string): Promise<DocLinkGroup[]> => [
@@ -680,8 +682,28 @@ describe('renderer', () => {
     replyWith('not-found');
     fireEvent.click(card('a') as HTMLElement);
     await settle();
-    expect(card('a')?.querySelector('.notice')?.textContent).toBe('Tab not found');
+    expect(card('a')?.querySelector('.notice')?.textContent).toContain('Tab not found');
     expect(card('b')?.querySelector('.notice')).toBeNull();
+  });
+
+  it('AC5: a dead card offers Start fresh, which asks main for a new session', async () => {
+    const { api, send, replyWith } = await setup();
+    await send(board([row('a')]));
+    replyWith('not-found');
+    fireEvent.click(card('a') as HTMLElement);
+    await settle();
+    const button = card('a')?.querySelector('.start-fresh') as HTMLElement;
+    fireEvent.click(button);
+    await settle();
+    expect(api.startFresh).toHaveBeenCalledWith('a');
+    expect(api.focusSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('AC13: a card resumed here shows when', async () => {
+    const { send } = await setup();
+    await send(board([row('a', { resumedAgo: '4m' }), row('b')]));
+    expect(card('a')?.querySelector('.resumed')?.textContent).toBe('resumed 4m ago');
+    expect(card('b')?.querySelector('.resumed')).toBeNull();
   });
 
   it('AC24 notFoundIds pruning: notice cleared once the card disappears', async () => {

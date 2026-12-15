@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { appendFile, mkdir, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,6 +48,8 @@ import {
 } from './core/lineage';
 import { classifyOwned, type OwnedPanes, panesKey, routeTarget } from './core/owned';
 import type { SessionRecord } from './core/record';
+import { applyResumed, expiredDead } from './core/resumed';
+import { type SavedSession, upsertSaved } from './core/saved';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
 import { buildTree, type Links, parseLinks } from './core/tree';
@@ -66,7 +68,9 @@ import {
   type BoardPush,
   badgeText,
   CH,
+  cleanTitle,
   createIpcHandlers,
+  isSessionId,
   isTrustedSender,
   notificationContent,
   type SettingKey,
@@ -75,6 +79,7 @@ import {
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab } from './terminal/close-tab';
+import { resumeCommandIn } from './terminal/commands';
 import { createEmbeddedTerminal } from './terminal/embedded';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
 import {
@@ -140,6 +145,8 @@ let settings: Settings = defaultSettings();
 let firstRun = false;
 let records = new Map<string, SessionRecord>();
 let hooked: SessionRecord[] = [];
+/** When Nexus resumed each session here. Memory only: after a restart the badge is gone. */
+const resumedAt = new Map<string, number>();
 let discovered: SessionRecord[] = [];
 let discoveredOnce = false;
 let facts: ReadonlyMap<string, SessionFacts> = new Map();
@@ -487,7 +494,9 @@ const renameSession = (id: string, title: string) => {
 };
 
 const applyRecords = () => {
-  const merged = withTitles(mergeRecords(hooked, discovered, goneIds));
+  const merged = withTitles(mergeRecords(hooked, discovered, goneIds)).map((record) =>
+    applyResumed(record, resumedAt.get(record.sessionId)),
+  );
   records = new Map(merged.map((record) => [record.sessionId, record]));
   const now = Date.now();
   saveLedger(merged.reduce((next, record) => remember(next, record, now), ledger));
@@ -501,6 +510,32 @@ const onDiscovered = (next: SessionRecord[]) => {
   applyRecords();
   // Before the first hook scan, a push would show every session as state unknown.
   if (seeded) render();
+};
+
+/** AC11: a dead record that has sat still for two weeks moves to Saved sessions and its file goes. */
+const moveExpired = () => {
+  if (!seeded) return;
+  const expired = expiredDead([...records.values()], goneIds, Date.now());
+  for (const record of expired) {
+    const command = resumeCommandIn(record.agent, record.cwd, record.sessionId);
+    if (!command || !isSessionId(record.sessionId)) continue;
+    try {
+      const entry: SavedSession = {
+        id: record.sessionId,
+        title: cleanTitle(record.title || record.repo) || record.sessionId.slice(0, 8),
+        agent: record.agent,
+        cwd: record.cwd,
+        repo: record.repo,
+        command,
+        savedAt: new Date().toISOString(),
+      };
+      writeSaved(savedFile, upsertSaved(readSaved(savedFile), entry));
+      void rm(path.join(config.sessionsDir, `${record.sessionId}.json`), { force: true });
+      log('record.expired', { id: record.sessionId });
+    } catch {
+      // Left in place; the next update tries again.
+    }
+  }
 };
 
 const onUpdate = (update: WatcherUpdate) => {
@@ -519,6 +554,7 @@ const onUpdate = (update: WatcherUpdate) => {
     saveSettings();
   }
 
+  moveExpired();
   observe(!seeded || resumeScan);
   seeded = true;
   resumeScan = false;
@@ -666,6 +702,22 @@ const handlers = createIpcHandlers({
       child.stdin?.end(JSON.stringify({ session_id: record.sessionId, cwd: record.cwd }));
     }),
   startOwned: (agent) => embedded.startStarter(agent),
+  resumeOwned: async (target) => {
+    const result = await embedded.resume(target);
+    log('resume.owned', { id: target.id, result });
+    if (result === 'opened') resumedAt.set(target.id, Date.now());
+    return result;
+  },
+  startFreshOwned: async (target) => {
+    const result = await embedded.startFresh(target);
+    log('fresh.owned', { agent: target.agent, result });
+    return result;
+  },
+  removeRecord: async (id) => {
+    if (!isSessionId(id)) return;
+    await rm(path.join(config.sessionsDir, `${id}.json`), { force: true });
+  },
+  canJudgeLiveness: () => seeded,
   openCommand: async (command) => {
     const result = await openTerminalWindow(command);
     log('open.result', { result });
@@ -795,6 +847,12 @@ const registerIpc = () => {
   ipcMain.handle(CH.branch, async (event, id: unknown) => {
     if (!trusted(event)) return 'invalid';
     const reply = await handlers.branchSession(id);
+    rescan();
+    return reply;
+  });
+  ipcMain.handle(CH.startFresh, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.startFresh(id);
     rescan();
     return reply;
   });

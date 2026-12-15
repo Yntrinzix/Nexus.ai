@@ -54,6 +54,10 @@ export const resumeCommandIn = (agent: string, cwd: string, id: string) => {
   return `cd ${shellQuote(cwd)} && ${resume}`;
 };
 
+/** A new session of the same agent where the old one ran; never carries a permission-skipping flag. */
+export const freshCommandIn = (agent: string, cwd: string) =>
+  (agent === 'cortex' || agent === 'copilot') && cwd ? `cd ${shellQuote(cwd)} && ${agent}` : null;
+
 /** Where Nexus installs its recall helper; short, so the branch prompt stays readable. */
 export const RECALL = '~/.nexus/bin/recall.py';
 

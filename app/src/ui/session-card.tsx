@@ -50,6 +50,8 @@ export interface SessionCardProps {
   onOpenParent: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onBranch: (id: string) => void;
+  /** Dead card only: a new session of the same agent in the same folder. */
+  onStartFresh?: ((id: string) => void) | undefined;
   onListDocs: (id: string) => Promise<DocLinkGroup[]>;
   onOpenDoc: (id: string, path: string) => void;
   /** Tree tab only: show or hide this card's closed parents and children. */
@@ -73,6 +75,7 @@ export function SessionCard({
   onOpenParent,
   onRename,
   onBranch,
+  onStartFresh,
   onListDocs,
   onOpenDoc,
   inactive,
@@ -172,6 +175,17 @@ export function SessionCard({
           <p className="notice flex min-w-0 items-center gap-1.5 text-amber-300">
             <TriangleAlert className="size-3.5 shrink-0" />
             <span className="truncate">{NOT_FOUND_TEXT}</span>
+            {onStartFresh && (
+              <Button
+                variant="outline"
+                size="xs"
+                className="start-fresh ml-1 h-5 shrink-0 px-2 text-xs"
+                onClick={isolate(() => onStartFresh(model.id))}
+                onKeyDown={stopKeys}
+              >
+                Start fresh
+              </Button>
+            )}
           </p>
         ) : (
           model.waitingFor &&
@@ -181,6 +195,11 @@ export function SessionCard({
               <span className="truncate">{model.waitingFor}</span>
             </p>
           )
+        )}
+        {model.resumedAgo && (
+          <span className="resumed shrink-0 text-xs text-sky-300" title="Resumed here by Nexus">
+            resumed {model.resumedAgo} ago
+          </span>
         )}
         {!model.inState && (
           <span className="age ml-auto flex shrink-0 items-center gap-1 tabular-nums">

@@ -19,6 +19,7 @@ import type { FocusResult, Permission } from '../terminal/adapter';
 import {
   branchCommand,
   continueCommand,
+  freshCommandIn,
   newSessionCommand,
   resumeCommandIn,
 } from '../terminal/commands';
@@ -42,6 +43,7 @@ export const CH = {
   rename: 'session:rename',
   branch: 'session:branch',
   newSession: 'session:new',
+  startFresh: 'session:start-fresh',
   docs: 'session:docs',
   listWorktrees: 'worktrees:list',
   removeWorktrees: 'worktrees:remove',
@@ -82,8 +84,15 @@ export interface BoardPush {
   tree?: TreeGraph;
 }
 
+/**
+ * Why a resume in the embedded terminal did not start: one already under way (`busy`), the session
+ * is open somewhere else (`running-elsewhere`), Nexus can't tell yet (`unknown-liveness`), or the
+ * resumed process exited at once (`failed`).
+ */
+export type ResumeRefusal = 'busy' | 'running-elsewhere' | 'unknown-liveness' | 'failed';
+
 /** `invalid`: the argument failed validation and nothing happened (AC32). */
-export type FocusReply = FocusResult | 'invalid';
+export type FocusReply = FocusResult | 'invalid' | ResumeRefusal;
 
 /** ✕ on a card. `hidden`: dismissed only (asked for, or nothing live to close). */
 export type CloseReply =
@@ -138,10 +147,17 @@ export type OverlordReply = 'focused' | 'opened' | 'pending' | 'denied' | 'error
 export type SaveReply = 'saved' | 'updated' | 'invalid' | 'error';
 
 /** `focused`: it is still running, so its own tab. `opened`: a new terminal resuming it. */
-export type OpenSavedReply = 'focused' | 'opened' | 'denied' | 'error' | 'invalid';
+export type OpenSavedReply = 'focused' | 'opened' | 'denied' | 'error' | 'invalid' | ResumeRefusal;
 
 /** `focused`: the parent's own tab. `reopened`: a new terminal resuming the closed parent. */
-export type ParentReply = 'focused' | 'reopened' | 'denied' | 'error' | 'unknown' | 'invalid';
+export type ParentReply =
+  | 'focused'
+  | 'reopened'
+  | 'denied'
+  | 'error'
+  | 'unknown'
+  | 'invalid'
+  | ResumeRefusal;
 
 export interface ParentInfo {
   agent: string;
@@ -226,6 +242,24 @@ export interface IpcDeps {
   openCommand?: (command: string) => Promise<'opened' | 'denied' | 'error'>;
   /** Starts a new session in the embedded tmux terminal; `unavailable` falls back to `openCommand`. */
   startOwned?: (agent: string) => Promise<'opened' | 'unavailable' | 'error'>;
+  /**
+   * Resumes a closed session in a new embedded tmux session. `unavailable` falls back to
+   * `openCommand`; `failed`: it exited at once; `refused`: main's own checks rejected the target.
+   */
+  resumeOwned?: (target: {
+    agent: string;
+    cwd: string;
+    id: string;
+  }) => Promise<'opened' | 'unavailable' | 'failed' | 'refused'>;
+  /** A new session of the same agent in a folder, in the embedded terminal; no permission-skipping flag. */
+  startFreshOwned?: (target: {
+    agent: string;
+    cwd: string;
+  }) => Promise<'opened' | 'unavailable' | 'error'>;
+  /** Deletes Nexus's own record file for a session (never the agent's history). Main re-validates the id. */
+  removeRecord?: (id: string) => Promise<void>;
+  /** False until the first process scan has run: before that "not running" proves nothing. */
+  canJudgeLiveness?: () => boolean;
   /** Asked after the new terminal opens; `close` ends the old one. */
   offerCloseOld?: (record: SessionRecord) => Promise<'close' | 'keep'>;
   /** The session's documents, grouped; main remembers what it listed. */
@@ -282,30 +316,73 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     if (!session) return undefined;
     const result = (await deps.ownedFocus?.(session)) ?? 'unsupported';
     if (result === 'ok') return 'focused';
+    // Its tmux session died but the record lingers: resume it instead of calling it unknown.
+    if (result === 'not-found' && deps.resumeOwned) return undefined;
     return result === 'denied' ? 'denied' : 'unknown';
   };
-  const openOrResume = async (id: string, info: ParentInfo): Promise<ParentReply> => {
-    const live = deps.record(id);
-    const ownedReply = await focusOwned(live);
-    if (ownedReply) return ownedReply;
-    if (live?.tty && !deps.isGone?.(live.sessionId)) {
-      const result = await deps.focus(live.tty);
-      if (result === 'ok') return 'focused';
-      if (result === 'denied') return 'denied';
-    }
+  const legacyResume = async (info: ParentInfo, id: string): Promise<ParentReply> => {
     const command = resumeCommandIn(info.agent, info.cwd, id);
     if (!command || !deps.openCommand) return 'unknown';
     const opened = await deps.openCommand(command);
     return opened === 'opened' ? 'reopened' : opened;
   };
+  /** One resume at a time per session id, however it was asked for (double click, second window). */
+  const resuming = new Set<string>();
+  /** Its tab if still open, else a new embedded tmux session resuming it; Terminal.app only without tmux. */
+  const openOrResume = async (id: string, info: ParentInfo): Promise<ParentReply> => {
+    if (resuming.has(id)) return 'busy';
+    resuming.add(id);
+    try {
+      const live = deps.record(id);
+      const ownedReply = await focusOwned(live);
+      if (ownedReply) return ownedReply;
+      const elsewhere = live !== undefined && !deps.isGone?.(live.sessionId) && !owned(live);
+      if (elsewhere && live.tty) {
+        const result = await deps.focus(live.tty);
+        if (result === 'ok') return 'focused';
+        if (result === 'denied') return 'denied';
+      }
+      if (!deps.resumeOwned) return legacyResume(info, id);
+      if ((info.agent !== 'cortex' && info.agent !== 'copilot') || !info.cwd) return 'unknown';
+      // Never resume what may already be running: that would fork one session into two.
+      if (elsewhere) return 'running-elsewhere';
+      if (deps.canJudgeLiveness && !deps.canJudgeLiveness()) return 'unknown-liveness';
+      const started = await deps.resumeOwned({ agent: info.agent, cwd: info.cwd, id });
+      if (started === 'opened') return 'reopened';
+      if (started === 'failed') return 'failed';
+      if (started === 'refused') return 'unknown';
+      return legacyResume(info, id);
+    } finally {
+      resuming.delete(id);
+    }
+  };
   return {
     focusSession: async (id: unknown): Promise<FocusReply> => {
       const record = isSessionId(id) ? deps.record(id) : undefined;
-      if (!record) return 'invalid';
-      if (deps.isGone?.(record.sessionId)) return 'not-found';
+      /** A card whose session is gone reopens in the embedded terminal, when there is one. */
+      const resume = async (
+        sessionId: string,
+        info: ParentInfo | undefined,
+      ): Promise<FocusReply> => {
+        if (sessionId.startsWith('proc-') || !info) return 'not-found';
+        const reply = await openOrResume(sessionId, info);
+        if (reply === 'focused' || reply === 'reopened') return 'ok';
+        return reply === 'unknown' || reply === 'invalid' ? 'not-found' : reply;
+      };
+      if (!record) {
+        // Reaped: the session file is gone but Nexus's ledger still knows where it ran.
+        const info = isSessionId(id) && deps.resumeOwned ? deps.ledgerInfo?.(id) : undefined;
+        return isSessionId(id) && info ? resume(id, info) : 'invalid';
+      }
+      const recordInfo = () =>
+        deps.ledgerInfo?.(record.sessionId) ?? { agent: record.agent, cwd: record.cwd };
+      if (deps.isGone?.(record.sessionId))
+        return deps.resumeOwned ? resume(record.sessionId, recordInfo()) : 'not-found';
       const session = owned(record);
       if (session) {
         const result = (await deps.ownedFocus?.(session)) ?? 'unsupported';
+        if (result === 'not-found' && deps.resumeOwned)
+          return resume(record.sessionId, recordInfo());
         return result === 'unsupported' ? 'not-found' : result;
       }
       return record.tty ? deps.focus(record.tty) : 'not-found';
@@ -353,19 +430,12 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         ? deps.listSaved?.().find((entry) => entry.id === id)
         : undefined;
       if (!saved) return 'invalid';
-      const live = deps.record(saved.id);
-      const ownedReply = await focusOwned(live);
-      if (ownedReply === 'focused' || ownedReply === 'denied') return ownedReply;
-      if (ownedReply) return 'error';
-      if (live?.tty && !deps.isGone?.(live.sessionId)) {
-        const result = await deps.focus(live.tty);
-        if (result === 'ok') return 'focused';
-        if (result === 'denied') return 'denied';
-      }
-      // Rebuilt, never read back: the file could have been edited to hold any shell text.
-      const command = resumeCommandIn(saved.agent, saved.cwd, saved.id);
-      if (!command || !deps.openCommand) return 'invalid';
-      return deps.openCommand(command);
+      // Rebuilt from the saved fields, never read back: the file could hold any shell text.
+      const reply = await openOrResume(saved.id, { agent: saved.agent, cwd: saved.cwd });
+      if (reply === 'reopened') return 'opened';
+      if (reply === 'unknown')
+        return resumeCommandIn(saved.agent, saved.cwd, saved.id) ? 'error' : 'invalid';
+      return reply;
     },
     removeSaved: (id: unknown): boolean => {
       const list = deps.listSaved?.() ?? [];
@@ -388,6 +458,9 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       if (!record) return 'invalid';
       const hide = (): CloseReply => {
         deps.dismiss(record.sessionId, dismissKey(record));
+        // Only a session that is gone: a running one keeps its record. Failure never blocks the dismissal.
+        if (deps.isGone?.(record.sessionId))
+          deps.removeRecord?.(record.sessionId).catch(() => undefined);
         return 'hidden';
       };
       const session = owned(record);
@@ -434,6 +507,20 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       const info =
         deps.ledgerInfo?.(id) ?? (live ? { agent: live.agent, cwd: live.cwd } : undefined);
       return info ? openOrResume(id, info) : 'unknown';
+    },
+    /** A new session of the same agent in the same folder, for a card that could not be resumed. */
+    startFresh: async (id: unknown): Promise<BranchReply> => {
+      if (!isSessionId(id) || id.startsWith('proc-')) return 'invalid';
+      const live = deps.record(id);
+      const info = live ? { agent: live.agent, cwd: live.cwd } : deps.ledgerInfo?.(id);
+      if (!info || (info.agent !== 'cortex' && info.agent !== 'copilot') || !info.cwd)
+        return 'invalid';
+      const started = deps.startFreshOwned
+        ? await deps.startFreshOwned({ agent: info.agent, cwd: info.cwd })
+        : 'unavailable';
+      if (started !== 'unavailable') return started;
+      const command = freshCommandIn(info.agent, info.cwd);
+      return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
     },
     /** A new session that starts small and recalls the parent's history only when asked. */
     branchSession: async (id: unknown): Promise<BranchReply> => {

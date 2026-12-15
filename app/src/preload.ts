@@ -45,6 +45,8 @@ const api = {
   /** A new Copilot or Cortex terminal; main builds the command. */
   newSession: (agent: 'copilot' | 'cortex'): Promise<BranchReply> =>
     ipcRenderer.invoke(CH.newSession, agent),
+  /** A dead card: a new session of the same agent in the same folder; main builds the command. */
+  startFresh: (id: string): Promise<BranchReply> => ipcRenderer.invoke(CH.startFresh, id),
   /** Documents and knowledge behind a session, grouped. */
   listDocs: (id: string): Promise<DocLinkGroup[]> => ipcRenderer.invoke(CH.docs, id),
   /** Every worktree under ~/Projects/Worktrees, with why each one isn't safe to delete. */

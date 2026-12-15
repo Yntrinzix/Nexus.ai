@@ -11,6 +11,7 @@ import type {
   OpenDocReply,
   OpenSavedReply,
   ParentReply,
+  ResumeRefusal,
   SaveReply,
   SettingKey,
   SettingsView,
@@ -144,7 +145,16 @@ const DOC_TOAST: Partial<Record<OpenDocReply, string>> = {
   invalid: 'Couldn’t open that document',
 };
 
+/** Why "Resume here" did not start a session; shared by cards, the Tree and Saved. */
+const RESUME_TOAST: Record<ResumeRefusal, string> = {
+  busy: 'Already resuming that session',
+  'running-elsewhere': 'That session is already open in another terminal: not resuming it twice',
+  'unknown-liveness': 'Nexus can’t tell yet whether that session is running: try again in a moment',
+  failed: 'Couldn’t resume that session: it exited straight away',
+};
+
 const PARENT_TOAST: Partial<Record<ParentReply, string>> = {
+  ...RESUME_TOAST,
   reopened: 'Parent session reopened in a new terminal',
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t open the parent session',
@@ -165,6 +175,7 @@ const SAVE_TOAST: Record<SaveReply, string> = {
 };
 
 const OPEN_SAVED_TOAST: Record<OpenSavedReply, string> = {
+  ...RESUME_TOAST,
   focused: 'Still running: switched to its tab',
   opened: 'Reopened in a new terminal',
   denied: 'Nexus isn’t allowed to control Terminal',
@@ -195,6 +206,7 @@ const loadTreeShown = (): ReadonlySet<string> => {
 };
 
 const TREE_TOAST: Partial<Record<ParentReply, string>> = {
+  ...RESUME_TOAST,
   reopened: 'Session reopened in a new terminal',
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t open that session',
@@ -293,7 +305,10 @@ export function App({ api }: { api: NexusApi }) {
   });
 
   const focus = async (id: string) => {
-    const outcome = focusOutcome(await api.focusSession(id));
+    const reply = await api.focusSession(id);
+    const refusal = reply in RESUME_TOAST ? RESUME_TOAST[reply as ResumeRefusal] : undefined;
+    if (refusal) show(refusal);
+    const outcome = focusOutcome(reply);
     update((s) => applyFocusOutcome(s, id, outcome));
   };
 
@@ -315,6 +330,7 @@ export function App({ api }: { api: NexusApi }) {
   const continueSession = async (id: string) => show(CONTINUE_TOAST[await api.continueSession(id)]);
 
   const branchSession = async (id: string) => show(BRANCH_TOAST[await api.branchSession(id)]);
+  const startFresh = async (id: string) => show(NEW_TOAST[await api.startFresh(id)]);
   const newSession = async (agent: 'copilot' | 'cortex') =>
     show(NEW_TOAST[await api.newSession(agent)]);
 
@@ -526,6 +542,7 @@ export function App({ api }: { api: NexusApi }) {
                 onOpenParent: (id) => void openParent(id),
                 onRename: (id, title) => void api.renameSession(id, title),
                 onBranch: (id) => void branchSession(id),
+                onStartFresh: (id) => void startFresh(id),
                 onListDocs: api.listDocs,
                 onOpenDoc: (id, path) => void openDoc(id, path),
               }}
@@ -688,6 +705,7 @@ export function App({ api }: { api: NexusApi }) {
                       onOpenParent={(id) => void openParent(id)}
                       onRename={(id, title) => void api.renameSession(id, title)}
                       onBranch={(id) => void branchSession(id)}
+                      onStartFresh={(id) => void startFresh(id)}
                       onListDocs={api.listDocs}
                       onOpenDoc={(id, path) => void openDoc(id, path)}
                     />

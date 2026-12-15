@@ -36,6 +36,7 @@ const row = (over: Partial<RowView> = {}): RowView => ({
   resume: '',
   inState: '',
   knowledgeAgo: '',
+  resumedAgo: '',
   docsAgo: '',
   facts: null,
   verifiedAgo: '',

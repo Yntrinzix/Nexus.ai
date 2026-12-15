@@ -29,6 +29,8 @@ export interface SessionRecord {
   customTitle?: boolean;
   /** `overlord`: the pinned Overlord session (NEXUS_ROLE); shown only in its own card (AC70). */
   role?: 'overlord';
+  /** Set by Nexus when it resumed this session in its own terminal; never read from hook files. */
+  resumedAt?: number;
   /** Set by mergeRecords: a process for this session id is running right now. */
   running?: boolean;
   /** Name of the Nexus-owned tmux session (`nx-<8hex>`), validated; set by the hook from NEXUS_SESSION. */

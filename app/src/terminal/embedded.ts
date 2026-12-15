@@ -36,6 +36,7 @@ import { ensureSocketDir, planLaunch } from './launch';
 import { nodePtyFactory } from './node-pty-factory';
 import { type OwnedSnapshot, refreshOwned } from './owned-refresh';
 import { createPtySession } from './pty-session';
+import { resolveResume, watchEarlyExit } from './resume';
 import { isAgentCommand, resolveSpawn, resolveStarter } from './spawn-policy';
 import {
   attachArgv,
@@ -244,7 +245,7 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
   const startAndShow = async (
     tmux: string,
     spawn: { command: 'cortex' | 'copilot'; cwd: string; launch?: string },
-  ): Promise<'opened' | 'error'> => {
+  ): Promise<{ status: 'opened'; name: string } | { status: 'error' }> => {
     const name = makeSessionName(randomBytes);
     try {
       await run(tmux, newSessionArgv({ socket: SOCKET, session: name, ...spawn }));
@@ -254,17 +255,17 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       // Never leave a session running without its hardening options.
       await run(tmux, [...baseArgs(SOCKET), 'kill-session', '-t', name]).catch(() => undefined);
       await notice('Could not start the session', String(error));
-      return 'error';
+      return { status: 'error' };
     }
     try {
       controller.attach(name);
     } catch (error) {
       log('terminal.attach-failed', { session: name, error: String(error) });
       await notice('Could not attach to the session', String(error));
-      return 'error';
+      return { status: 'error' };
     }
     controller.show({ widen: true });
-    return 'opened';
+    return { status: 'opened', name };
   };
 
   const newSession = async (agent: string) => {
@@ -301,7 +302,75 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       log('terminal.starter-refused', { reason: spawn.reason });
       return 'unavailable';
     }
-    return startAndShow(tmux, spawn);
+    return (await startAndShow(tmux, spawn)).status;
+  };
+
+  /** A new session of the same agent in a folder, no flags. `unavailable` lets the caller use Terminal.app. */
+  const startFresh = async (target: {
+    agent: string;
+    cwd: string;
+  }): Promise<'opened' | 'unavailable' | 'error'> => {
+    if (!window()) return 'unavailable';
+    const tmux = tmuxPath();
+    if (!tmux) return 'unavailable';
+    const dir = ensureSocketDir(SOCKET_DIR, { lstatSync, mkdirSync }, process.getuid?.() ?? -1);
+    if (!dir.ok) {
+      log('terminal.socket-dir-refused', { reason: dir.reason });
+      return 'unavailable';
+    }
+    const spawn = resolveSpawn(target.agent, target.cwd, { realpathSync, statSync });
+    if (!spawn.ok) {
+      log('terminal.fresh-refused', { reason: spawn.reason });
+      return 'error';
+    }
+    return (await startAndShow(tmux, spawn)).status;
+  };
+
+  /** True while tmux still has the session; false only on a definite "no such session / no server". */
+  const sessionAlive = async (tmux: string, name: string) => {
+    try {
+      await run(tmux, [...baseArgs(SOCKET), 'has-session', '-t', name]);
+      return true;
+    } catch (error) {
+      if ((error as { code?: unknown })?.code === 1) return false;
+      throw error;
+    }
+  };
+
+  /**
+   * Resumes a closed session in a new tmux session. `unavailable` (no window, tmux or safe socket
+   * folder) lets the caller use Terminal.app; `failed`: it did not start or exited within seconds.
+   */
+  const resume = async (target: {
+    agent: string;
+    cwd: string;
+    id: string;
+  }): Promise<'opened' | 'unavailable' | 'failed' | 'refused'> => {
+    if (!window()) return 'unavailable';
+    const tmux = tmuxPath();
+    if (!tmux) return 'unavailable';
+    const dir = ensureSocketDir(SOCKET_DIR, { lstatSync, mkdirSync }, process.getuid?.() ?? -1);
+    if (!dir.ok) {
+      log('terminal.socket-dir-refused', { reason: dir.reason });
+      return 'unavailable';
+    }
+    const spawn = resolveResume(target.agent, target.id, target.cwd, { realpathSync, statSync });
+    if (!spawn.ok) {
+      log('terminal.resume-refused', { reason: spawn.reason });
+      return 'refused';
+    }
+    const started = await startAndShow(tmux, spawn);
+    if (started.status === 'error') return 'failed';
+    const outcome = await watchEarlyExit({
+      sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+      alive: () => sessionAlive(tmux, started.name),
+    });
+    if (outcome === 'exited') {
+      log('terminal.resume-exited', { session: started.name, id: target.id });
+      await refresh();
+      return 'failed';
+    }
+    return 'opened';
   };
 
   /** Launch: reattach to the most recently active surviving session, if any. */
@@ -406,6 +475,8 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     },
     launch,
     startStarter,
+    startFresh,
+    resume,
     refresh,
     /** Board card click: attach and show that session. Panes are re-read so a new session is known. */
     focus: async (name: string): Promise<FocusResult> => {

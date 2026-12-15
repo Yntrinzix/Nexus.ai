@@ -1133,3 +1133,235 @@ describe('newSession: opens in the embedded tmux terminal', () => {
     expect(d.openCommand).not.toHaveBeenCalled();
   });
 });
+
+describe('resume here: cards and saved sessions open in the embedded terminal', () => {
+  type Resume = NonNullable<IpcDeps['resumeOwned']>;
+  const setup = (records: SessionRecord[] = [], over: Partial<IpcDeps> = {}) => {
+    const resumeOwned = vi.fn<Resume>(async () => 'opened');
+    const focus = vi.fn<IpcDeps['focus']>(async () => 'ok');
+    const deps = {
+      record: vi.fn((id: string) => records.find((r) => r.sessionId === id)),
+      focus,
+      dismiss: vi.fn(),
+      settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+      setSetting: vi.fn(),
+      openCommand: vi.fn(async () => 'opened' as const),
+      ledgerInfo: () => ({ agent: 'cortex', cwd: '/w' }),
+      resumeOwned,
+    } satisfies IpcDeps;
+    return { deps, h: createIpcHandlers({ ...deps, ...over }) };
+  };
+  const goneRecord = rec('g', { tty: '', nexusSession: 'nx-0123abcd' });
+  const ownedRoute = (r: SessionRecord) =>
+    ({ kind: 'owned', session: r.nexusSession ?? '' }) as const;
+
+  it('AC1: a live owned session is focused; nothing is spawned', async () => {
+    const ownedFocus = vi.fn(async () => 'ok' as const);
+    const { deps, h } = setup([rec('o', { nexusSession: 'nx-0123abcd' })], {
+      routeOf: ownedRoute,
+      ownedFocus,
+    });
+    expect(await h.openSession('o')).toBe('focused');
+    expect(ownedFocus).toHaveBeenCalledWith('nx-0123abcd');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC2: a gone session is resumed in the embedded terminal, not in a Terminal window', async () => {
+    const { deps, h } = setup([goneRecord], { isGone: () => true });
+    expect(await h.openSession('g')).toBe('reopened');
+    expect(deps.resumeOwned).toHaveBeenCalledWith({ agent: 'cortex', cwd: '/w', id: 'g' });
+    expect(deps.openCommand).not.toHaveBeenCalled();
+    expect(deps.focus).not.toHaveBeenCalled();
+  });
+
+  it('AC2: an owned record whose tmux session is gone is resumed, not reported unknown', async () => {
+    const { deps, h } = setup([rec('o', { nexusSession: 'nx-0123abcd' })], {
+      routeOf: ownedRoute,
+      ownedFocus: async () => 'not-found',
+    });
+    expect(await h.openSession('o')).toBe('reopened');
+    expect(deps.resumeOwned).toHaveBeenCalledTimes(1);
+  });
+
+  it('AC2: clicking a gone card resumes it using the record’s own agent and folder', async () => {
+    const { deps, h } = setup([rec('g', { agent: 'copilot', cwd: '/r', tty: '' })], {
+      isGone: () => true,
+      ledgerInfo: () => undefined,
+    });
+    expect(await h.focusSession('g')).toBe('ok');
+    expect(deps.resumeOwned).toHaveBeenCalledWith({ agent: 'copilot', cwd: '/r', id: 'g' });
+  });
+
+  it('AC3: a session still open in a Terminal tab is never resumed; the tab is focused', async () => {
+    const { deps, h } = setup([rec('a')]);
+    expect(await h.openSession('a')).toBe('focused');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+  });
+
+  it('AC3: if that tab can’t be focused, resume is refused rather than run twice', async () => {
+    const { deps, h } = setup([rec('a')]);
+    deps.focus.mockResolvedValueOnce('not-found' as never);
+    expect(await h.openSession('a')).toBe('running-elsewhere');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC4: when liveness can’t be judged yet, nothing is resumed', async () => {
+    const { deps, h } = setup([goneRecord], { isGone: () => true, canJudgeLiveness: () => false });
+    expect(await h.openSession('g')).toBe('unknown-liveness');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC6: a double click starts one resume; the second is told it is busy; the lock then frees', async () => {
+    let release: (v: 'opened') => void = () => undefined;
+    const resumeOwned = vi
+      .fn<Resume>()
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockResolvedValue('opened');
+    const { h } = setup([goneRecord], { isGone: () => true, resumeOwned });
+    const first = h.openSession('g');
+    expect(await h.openSession('g')).toBe('busy');
+    release('opened');
+    expect(await first).toBe('reopened');
+    expect(await h.openSession('g')).toBe('reopened');
+    expect(resumeOwned).toHaveBeenCalledTimes(2);
+  });
+
+  it('AC6: the lock is shared by the card, Tree and Saved routes, and freed if a resume throws', async () => {
+    const resumeOwned = vi.fn<Resume>().mockRejectedValueOnce(new Error('boom'));
+    const saved = [
+      { id: 'g', title: 't', agent: 'cortex', cwd: '/w', repo: 'w', command: '', savedAt: '' },
+    ];
+    const { h } = setup([goneRecord], {
+      isGone: () => true,
+      resumeOwned,
+      listSaved: () => saved,
+    });
+    await expect(h.openSession('g')).rejects.toThrow('boom');
+    resumeOwned.mockResolvedValue('opened');
+    expect(await h.openSaved('g')).toBe('opened');
+  });
+
+  it('AC7: a resume that exits at once is reported as failed, with no Terminal fallback', async () => {
+    const { deps, h } = setup([goneRecord], {
+      isGone: () => true,
+      resumeOwned: vi.fn<Resume>(async () => 'failed'),
+    });
+    expect(await h.openSession('g')).toBe('failed');
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC8/AC9: a bad id or agent never reaches the embedded terminal', async () => {
+    const saved = [
+      { id: 'b', title: 't', agent: 'bash', cwd: '/w', repo: 'w', command: '', savedAt: '' },
+    ];
+    const { deps, h } = setup([], {
+      listSaved: () => saved,
+      ledgerInfo: () => ({ agent: 'zsh', cwd: '/w' }),
+    });
+    expect(await h.openSaved('b')).toBe('invalid');
+    expect(await h.openSession('whatever')).toBe('unknown');
+    expect(await h.openSession('../x')).toBe('invalid');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+  });
+
+  it('AC10: with tmux unavailable, the existing Terminal resume is used', async () => {
+    const { deps, h } = setup([goneRecord], {
+      isGone: () => true,
+      resumeOwned: vi.fn<Resume>(async () => 'unavailable'),
+    });
+    expect(await h.openSession('g')).toBe('reopened');
+    expect(deps.openCommand).toHaveBeenCalledWith(`cd '/w' && cortex --resume 'g'`);
+  });
+
+  it('AC14: Saved sessions take the same route as cards', async () => {
+    const saved = [
+      { id: 'g', title: 't', agent: 'copilot', cwd: '/p', repo: 'p', command: '', savedAt: '' },
+    ];
+    const { deps, h } = setup([], { listSaved: () => saved });
+    expect(await h.openSaved('g')).toBe('opened');
+    expect(deps.resumeOwned).toHaveBeenCalledWith({ agent: 'copilot', cwd: '/p', id: 'g' });
+    expect(deps.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('AC14: Saved refusals use the same replies as cards', async () => {
+    const saved = [
+      { id: 'g', title: 't', agent: 'cortex', cwd: '/p', repo: 'p', command: '', savedAt: '' },
+    ];
+    const { h } = setup([], { listSaved: () => saved, canJudgeLiveness: () => false });
+    expect(await h.openSaved('g')).toBe('unknown-liveness');
+  });
+
+  it('AC2: a card whose record was reaped still resumes from Nexus’s ledger', async () => {
+    const { deps, h } = setup([], { ledgerInfo: () => ({ agent: 'copilot', cwd: '/led' }) });
+    expect(await h.focusSession('reaped')).toBe('ok');
+    expect(deps.resumeOwned).toHaveBeenCalledWith({ agent: 'copilot', cwd: '/led', id: 'reaped' });
+  });
+
+  it('AC2: no record and no ledger entry stays invalid', async () => {
+    const { deps, h } = setup([], { ledgerInfo: () => undefined });
+    expect(await h.focusSession('nobody')).toBe('invalid');
+    expect(deps.resumeOwned).not.toHaveBeenCalled();
+  });
+
+  describe('AC5: Start fresh on a dead card', () => {
+    type Fresh = NonNullable<IpcDeps['startFreshOwned']>;
+    const fresh = () => vi.fn<Fresh>(async () => 'opened');
+
+    it('starts a new session of the same agent in the same folder, with no permission-skipping flag', async () => {
+      const startFreshOwned = fresh();
+      const { deps, h } = setup([rec('g', { agent: 'copilot', cwd: '/r' })], { startFreshOwned });
+      expect(await h.startFresh('g')).toBe('opened');
+      expect(startFreshOwned).toHaveBeenCalledWith({ agent: 'copilot', cwd: '/r' });
+      expect(deps.openCommand).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a Terminal window running the bare agent when tmux is unavailable', async () => {
+      const startFreshOwned = vi.fn<Fresh>(async () => 'unavailable');
+      const { deps, h } = setup([], { startFreshOwned });
+      expect(await h.startFresh('g')).toBe('opened');
+      expect(deps.openCommand).toHaveBeenCalledWith(`cd '/w' && cortex`);
+    });
+
+    it('refuses hostile ids, unknown sessions and unknown agents', async () => {
+      const startFreshOwned = fresh();
+      const { deps, h } = setup([rec('b', { agent: 'bash' })], {
+        startFreshOwned,
+        ledgerInfo: () => undefined,
+      });
+      expect(await h.startFresh('../x')).toBe('invalid');
+      expect(await h.startFresh('nope')).toBe('invalid');
+      expect(await h.startFresh('b')).toBe('invalid');
+      expect(startFreshOwned).not.toHaveBeenCalled();
+      expect(deps.openCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AC12: dismissing a gone card removes only Nexus’s own record', () => {
+    it('removes the record file for a gone session', async () => {
+      const removeRecord = vi.fn(async (_id: string) => undefined);
+      const { deps, h } = setup([goneRecord], { isGone: () => true, removeRecord });
+      expect(await h.closeSession('g')).toBe('hidden');
+      expect(removeRecord).toHaveBeenCalledWith('g');
+      expect(deps.dismiss).toHaveBeenCalled();
+    });
+
+    it('never removes the record of a session that is still running', async () => {
+      const removeRecord = vi.fn(async (_id: string) => undefined);
+      const { h } = setup([rec('a', { tty: '' })], { isGone: () => false, removeRecord });
+      await h.closeSession('a');
+      expect(removeRecord).not.toHaveBeenCalled();
+    });
+
+    it('a failing removal still hides the card', async () => {
+      const removeRecord = vi.fn(async () => {
+        throw new Error('EACCES');
+      });
+      const { deps, h } = setup([goneRecord], { isGone: () => true, removeRecord });
+      expect(await h.closeSession('g')).toBe('hidden');
+      expect(deps.dismiss).toHaveBeenCalled();
+    });
+  });
+});
