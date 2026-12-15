@@ -735,7 +735,9 @@ describe('branchSession', () => {
     );
     const off = base([rec(ID, { title: 'Auth' })], undefined, () => false);
     await off.h.branchSession(ID);
-    expect(off.openCommand.mock.calls[0]?.[0]).toMatch(/^cd '[^']+' && NEXUS_PREVIOUS_SESSION=/);
+    expect(off.openCommand.mock.calls[0]?.[0]).toMatch(
+      /^cd '[^']+' && NEXUS_LAUNCH=[0-9a-f]{16} NEXUS_PREVIOUS_SESSION=/,
+    );
   });
 
   it('opens a branch pinned to now, with no handover and no close offer', async () => {

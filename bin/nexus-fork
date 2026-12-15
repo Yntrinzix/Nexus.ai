@@ -70,6 +70,11 @@ def continue_prompt(agent, sid, title):
     ])
 
 
+def launch_code():
+    """Ties the title and parent link to this one launch: agents the session starts inherit them but not the claim."""
+    return os.urandom(8).hex()
+
+
 def launch(agent, prompt):
     return ("copilot -i %s" if agent == "copilot" else "cortex %s") % shell_quote(prompt)
 
@@ -82,8 +87,8 @@ def continue_command(agent, cwd, parent, title):
     if not valid(agent, cwd, parent):
         return None
     name = "%s (cont.)" % (title or parent[:8])
-    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_SESSION_TITLE=%s %s" % (
-        shell_quote(cwd), shell_quote(parent), shell_quote(name), launch(agent, continue_prompt(agent, parent, title)))
+    return "cd %s && NEXUS_LAUNCH=%s NEXUS_PREVIOUS_SESSION=%s NEXUS_SESSION_TITLE=%s %s" % (
+        shell_quote(cwd), launch_code(), shell_quote(parent), shell_quote(name), launch(agent, continue_prompt(agent, parent, title)))
 
 
 def branch_prompt(agent, sid, title, at):
@@ -127,8 +132,8 @@ def branch_command(agent, cwd, parent, title, at, name, worktree=True):
     folder = shell_quote(cwd)
     if worktree:  # bin/nexus-worktree prints the new worktree, or cwd outside git
         folder = '"$(%s %s %s || printf %%s %s)"' % (WORKTREE, shell_quote(cwd), shell_quote(worktree_slug(name, parent)), shell_quote(cwd))
-    return "cd %s && NEXUS_PREVIOUS_SESSION=%s NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=%s %s" % (
-        folder, shell_quote(parent), shell_quote(name), launch(agent, branch_prompt(agent, parent, title, at)))
+    return "cd %s && NEXUS_LAUNCH=%s NEXUS_PREVIOUS_SESSION=%s NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=%s %s" % (
+        folder, launch_code(), shell_quote(parent), shell_quote(name), launch(agent, branch_prompt(agent, parent, title, at)))
 
 
 def read_json(path):

@@ -30,9 +30,21 @@ describe('open-window', () => {
     ).toBe(hostile);
     const command = continueCommand('cortex', "/tmp/it's here", ID, hostile) ?? '';
     expect(command).toMatch(
-      /^cd '\/tmp\/it'\\''s here' && NEXUS_PREVIOUS_SESSION='[^']+' NEXUS_SESSION_TITLE='/,
+      /^cd '\/tmp\/it'\\''s here' && NEXUS_LAUNCH=[0-9a-f]{16} NEXUS_PREVIOUS_SESSION='[^']+' NEXUS_SESSION_TITLE='/,
     );
     expect(words(command.split(' && ')[0] ?? '')).toBe("/tmp/it's here\n");
+  });
+
+  it('AC1: every continuation and branch carries its own one-time launch code', () => {
+    const code = (c: string | null) => /NEXUS_LAUNCH=([0-9a-f]{16}) /.exec(c ?? '')?.[1];
+    const codes = [
+      continueCommand('copilot', '/r', ID, 'A'),
+      continueCommand('copilot', '/r', ID, 'A'),
+      branchCommand('copilot', '/r', ID, 'A', '2026-11-30T03:40:00.000Z', 'A (branch 1)'),
+      branchCommand('copilot', '/r', ID, 'A', '2026-11-30T03:40:00.000Z', 'A (branch 1)'),
+    ].map(code);
+    expect(codes.every(Boolean)).toBe(true);
+    expect(new Set(codes).size).toBe(4);
   });
 
   it('builds the continuation for each agent, naming the parent and how to read it', () => {

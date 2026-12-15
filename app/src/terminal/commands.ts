@@ -7,6 +7,12 @@ const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 export const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+/** Ties the title and parent link to this one launch: agents the session starts inherit them but not the claim. */
+const launchCode = () =>
+  Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('');
+
 const agentName = (agent: string) => (agent === 'copilot' ? 'Copilot' : 'Cortex');
 
 /** First prompt for a continuation. The SessionStart hook already points the agent at the handover. */
@@ -28,7 +34,7 @@ export const continueCommand = (agent: string, cwd: string, parentId: string, ti
   const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
   // The hook titles the new card after its parent; it would otherwise be the prompt's first words.
   const name = `${title || parentId.slice(0, 8)} (cont.)`;
-  return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
+  return `cd ${shellQuote(cwd)} && NEXUS_LAUNCH=${launchCode()} NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
 
 /** Where a fresh session starts, and the flag that skips its permission prompts. Hook guards still apply. */
@@ -131,7 +137,7 @@ export const branchCommand = (
   const folder = worktree
     ? `"$(${WORKTREE} ${shellQuote(cwd)} ${shellQuote(worktreeSlug(name, parentId))} || printf %s ${shellQuote(cwd)})"`
     : shellQuote(cwd);
-  return `cd ${folder} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
+  return `cd ${folder} && NEXUS_LAUNCH=${launchCode()} NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_LINK_KIND=branch NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
 
 /** First prompt for the Overlord: read-only review of today's brief and the board; it asks before any write. */

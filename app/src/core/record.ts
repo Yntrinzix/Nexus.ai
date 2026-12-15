@@ -28,6 +28,8 @@ export interface SessionRecord {
   customTitle?: boolean;
   /** `overlord`: the pinned Overlord session (NEXUS_ROLE); shown only in its own card (AC70). */
   role?: 'overlord';
+  /** A one-shot `-p` agent run: kept out of the board (AC2). */
+  headless?: true;
   /** Set by mergeRecords: a process for this session id is running right now. */
   running?: boolean;
   tty: string;
@@ -117,6 +119,7 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
     ...(docsUpdatedAt === undefined ? {} : { docsUpdatedAt }),
     ...(docs.length ? { docs } : {}),
     ...(data.role === 'overlord' ? { role: 'overlord' as const } : {}),
+    ...(data.headless === true ? { headless: true as const } : {}),
     ...(/^[A-Za-z0-9._-]{1,128}$/.test(previousSessionId) && previousSessionId !== sessionId
       ? { previousSessionId, ...(branch ? { linkKind: 'branch' as const } : {}) }
       : {}),
