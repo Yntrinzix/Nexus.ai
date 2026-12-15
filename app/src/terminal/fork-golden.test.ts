@@ -14,10 +14,13 @@ const golden = JSON.parse(
 
 describe('fork golden fixture', () => {
   // Risk: the CLI and the card buttons drift and branches made from chat lose lazy recall.
+  const nolaunch = (command: string | null) => command?.replace(/NEXUS_LAUNCH=[0-9a-f]{16} /, ''); // random per launch
   it.each(golden)('matches the CLI for $agent "$title"', (c) => {
-    expect(branchCommand(c.agent, c.cwd, c.id, c.title, c.at, c.name)).toBe(c.branch);
-    expect(branchCommand(c.agent, c.cwd, c.id, c.title, c.at, c.name, false)).toBe(c.branchHere);
-    expect(continueCommand(c.agent, c.cwd, c.id, c.title)).toBe(c.continue);
+    expect(nolaunch(branchCommand(c.agent, c.cwd, c.id, c.title, c.at, c.name))).toBe(c.branch);
+    expect(nolaunch(branchCommand(c.agent, c.cwd, c.id, c.title, c.at, c.name, false))).toBe(
+      c.branchHere,
+    );
+    expect(nolaunch(continueCommand(c.agent, c.cwd, c.id, c.title))).toBe(c.continue);
   });
 });
 

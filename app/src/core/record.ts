@@ -31,6 +31,8 @@ export interface SessionRecord {
   role?: 'overlord';
   /** Set by Nexus when it resumed this session in its own terminal; never read from hook files. */
   resumedAt?: number;
+  /** A one-shot `-p` agent run: kept out of the board (AC2). */
+  headless?: true;
   /** Set by mergeRecords: a process for this session id is running right now. */
   running?: boolean;
   /** Name of the Nexus-owned tmux session (`nx-<8hex>`), validated; set by the hook from NEXUS_SESSION. */
@@ -122,6 +124,7 @@ export const parseRecord = (name: string, input: string): SessionRecord | null =
     ...(docsUpdatedAt === undefined ? {} : { docsUpdatedAt }),
     ...(docs.length ? { docs } : {}),
     ...(data.role === 'overlord' ? { role: 'overlord' as const } : {}),
+    ...(data.headless === true ? { headless: true as const } : {}),
     ...(/^[A-Za-z0-9._-]{1,128}$/.test(previousSessionId) && previousSessionId !== sessionId
       ? { previousSessionId, ...(branch ? { linkKind: 'branch' as const } : {}) }
       : {}),

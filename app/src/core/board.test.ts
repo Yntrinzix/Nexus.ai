@@ -441,6 +441,18 @@ describe('X2-001 / AC40: dismissals expire on state change', () => {
   });
 });
 
+describe('headless runs (AC2)', () => {
+  it('AC2: a one-shot headless agent run gets no row and does not count as needing you', () => {
+    const snap = derive(
+      [rec('a'), needs('h', NOW, { headless: true }), rec('h2', { headless: true })],
+      NOW,
+      settings(),
+    );
+    expect(ids(snap.rows)).toEqual(['a']);
+    expect(snap.needsYouCount).toBe(0);
+  });
+});
+
 describe('Overlord (AC70)', () => {
   const overlord = (id: string, over: Partial<SessionRecord> = {}) =>
     rec(id, { role: 'overlord', title: 'Overlord', tty: '/dev/ttys009', ...over });

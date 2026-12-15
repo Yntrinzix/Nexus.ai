@@ -23,6 +23,7 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("NEXUS_HOME") or Path.home() / ".nexus")
 SESSIONS = HOME / "sessions"
+CLAIMS = HOME / "claims"
 TITLE_MAX = 60
 TICKET = re.compile(r"([A-Za-z][A-Za-z0-9]*-\d+)")
 SECRETISH = re.compile(
@@ -413,6 +414,51 @@ def lock_session(lock_path, tries=3):
     return fd
 
 
+def claim_launch(code):
+    """True for the one session that first presents this launch code (or when there is none: older launchers).
+
+    Nexus passes NEXUS_LAUNCH=<code> with the title and parent link. Agents the session starts (e.g. `copilot -p`)
+    inherit all of it, so only the first claim may use it; the rest stay ordinary sessions.
+    """
+    if not code:
+        return True
+    if not re.fullmatch(r"[0-9a-f]{10,64}", code):
+        return False
+    try:
+        private_dir(CLAIMS)
+        os.close(os.open(CLAIMS / code, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return False
+    return True
+
+
+def sweep_claims(now):
+    """Launch claims only matter while their session starts; drop day-old ones. Never raises."""
+    try:
+        for f in CLAIMS.iterdir():
+            if now - f.stat().st_mtime > LOCK_MAX_AGE:
+                f.unlink()
+    except OSError:
+        pass
+
+
+def agent_args(pid):
+    try:
+        out = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        return out.stdout.strip() if isinstance(out.stdout, str) else ""
+    except Exception:  # a flag is a nicety; never lose the record over it
+        return ""
+
+
+def is_headless(args):
+    """A one-shot run (`copilot -p <prompt>` / `--prompt`): no terminal session for a person to come back to."""
+    return any(t in ("-p", "--prompt") or t.startswith("--prompt=") for t in args.split())
+
+
+def headless_pid(pid):
+    return bool(pid) and is_headless(agent_args(pid))
+
+
 def overlord_launch(role):
     """True once for the session Nexus launched as Overlord.
 
@@ -455,6 +501,7 @@ def main(argv):
     if kind == "start":
         try:
             sweep_locks(time.time())
+            sweep_claims(time.time())
         except Exception:
             pass
     with os.fdopen(lock_session(SESSIONS / (".%s.lock" % sid)), "w"):
@@ -491,8 +538,10 @@ def main(argv):
             if overlord_launch(os.environ.get("NEXUS_ROLE", "")):  # Nexus "Activate Overlord": pinned, not listed
                 rec["role"] = "overlord"
                 rec["title"] = "Overlord"
+            if headless_pid(pid):
+                rec["headless"] = True
             parent = os.environ.get("NEXUS_PREVIOUS_SESSION", "")
-            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid:  # set by Nexus "Continue"
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid and claim_launch(os.environ.get("NEXUS_LAUNCH", "")):  # set by Nexus "Continue"
                 rec["previousSessionId"] = parent
                 if os.environ.get("NEXUS_LINK_KIND") == "branch":  # a branch, not a continuation
                     rec["linkKind"] = "branch"
@@ -523,7 +572,7 @@ def main(argv):
             t.write(json.dumps(new, ensure_ascii=False))
         os.replace(tmp, path)
     set_tab_title(new.get("tty", ""), new)
-    if kind == "prompt":
+    if kind == "prompt" and not new.get("headless"):
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import family_store
