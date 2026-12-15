@@ -36,7 +36,7 @@ import { ensureSocketDir, planLaunch } from './launch';
 import { nodePtyFactory } from './node-pty-factory';
 import { type OwnedSnapshot, refreshOwned } from './owned-refresh';
 import { createPtySession } from './pty-session';
-import { isAgentCommand, resolveSpawn } from './spawn-policy';
+import { isAgentCommand, resolveSpawn, resolveStarter } from './spawn-policy';
 import {
   attachArgv,
   baseArgs,
@@ -240,6 +240,33 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     return tmux;
   };
 
+  /** Starts a detached tmux session for a resolved spawn, attaches it and shows the pane. */
+  const startAndShow = async (
+    tmux: string,
+    spawn: { command: 'cortex' | 'copilot'; cwd: string; launch?: string },
+  ): Promise<'opened' | 'error'> => {
+    const name = makeSessionName(randomBytes);
+    try {
+      await run(tmux, newSessionArgv({ socket: SOCKET, session: name, ...spawn }));
+      for (const argv of optionCommands(SOCKET, name)) await run(tmux, argv);
+    } catch (error) {
+      log('terminal.start-failed', { error: String(error) });
+      // Never leave a session running without its hardening options.
+      await run(tmux, [...baseArgs(SOCKET), 'kill-session', '-t', name]).catch(() => undefined);
+      await notice('Could not start the session', String(error));
+      return 'error';
+    }
+    try {
+      controller.attach(name);
+    } catch (error) {
+      log('terminal.attach-failed', { session: name, error: String(error) });
+      await notice('Could not attach to the session', String(error));
+      return 'error';
+    }
+    controller.show({ widen: true });
+    return 'opened';
+  };
+
   const newSession = async (agent: string) => {
     const win = window();
     if (!win || !isAgentCommand(agent)) return;
@@ -253,27 +280,28 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     if (picked.canceled) return;
     const spawn = resolveSpawn(agent, picked.filePaths[0], { realpathSync, statSync });
     if (!spawn.ok) return void (await notice('Cannot start there', spawn.reason));
+    await startAndShow(tmux, spawn);
+  };
 
-    const name = makeSessionName(randomBytes);
-    try {
-      await run(
-        tmux,
-        newSessionArgv({ socket: SOCKET, session: name, cwd: spawn.cwd, command: spawn.command }),
-      );
-      for (const argv of optionCommands(SOCKET, name)) await run(tmux, argv);
-    } catch (error) {
-      log('terminal.start-failed', { error: String(error) });
-      // Never leave a session running without its hardening options.
-      await run(tmux, [...baseArgs(SOCKET), 'kill-session', '-t', name]).catch(() => undefined);
-      return void (await notice('Could not start the session', String(error)));
+  /**
+   * The global + Copilot / + Cortex buttons: the agent's home folder and no-prompt flag, no dialogs.
+   * `unavailable` (no tmux, no safe socket folder, no window) lets the caller fall back to Terminal.
+   */
+  const startStarter = async (agent: string): Promise<'opened' | 'unavailable' | 'error'> => {
+    if (!window()) return 'unavailable';
+    const tmux = tmuxPath();
+    if (!tmux) return 'unavailable';
+    const dir = ensureSocketDir(SOCKET_DIR, { lstatSync, mkdirSync }, process.getuid?.() ?? -1);
+    if (!dir.ok) {
+      log('terminal.socket-dir-refused', { reason: dir.reason });
+      return 'unavailable';
     }
-    try {
-      controller.attach(name);
-    } catch (error) {
-      log('terminal.attach-failed', { session: name, error: String(error) });
-      return void (await notice('Could not attach to the session', String(error)));
+    const spawn = resolveStarter(agent, homedir(), { realpathSync, statSync });
+    if (!spawn.ok) {
+      log('terminal.starter-refused', { reason: spawn.reason });
+      return 'unavailable';
     }
-    controller.show({ widen: true });
+    return startAndShow(tmux, spawn);
   };
 
   /** Launch: reattach to the most recently active surviving session, if any. */
@@ -377,6 +405,7 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       view = createView(win);
     },
     launch,
+    startStarter,
     refresh,
     /** Board card click: attach and show that session. Panes are re-read so a new session is known. */
     focus: async (name: string): Promise<FocusResult> => {

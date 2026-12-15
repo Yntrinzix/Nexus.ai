@@ -535,10 +535,13 @@ describe('renderer', () => {
     expect(api.focusSession).not.toHaveBeenCalled();
   });
 
-  it('+ Copilot and + Cortex under the filters open a new terminal for that agent', async () => {
+  it('+ Copilot and + Cortex are a global bar above the tabs and open a new session for that agent', async () => {
     const { api, send } = await setup();
     await send(board([row('a')]));
     const bar = document.querySelector('.new-session') as HTMLElement;
+    const tabs = document.querySelector('[role="tablist"]') as HTMLElement;
+    expect(bar.compareDocumentPosition(tabs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(bar.closest('section')).toBeNull();
     fireEvent.click(within(bar).getByRole('button', { name: 'Copilot' }));
     fireEvent.click(within(bar).getByRole('button', { name: 'Cortex' }));
     await settle();
@@ -546,6 +549,17 @@ describe('renderer', () => {
     expect(api.newSession).toHaveBeenNthCalledWith(2, 'cortex');
     expect(api.focusSession).not.toHaveBeenCalled();
   });
+
+  it.each(['map', 'sessions', 'brief', 'saved'])(
+    'the new-session bar stays visible on the %s tab',
+    async (key) => {
+      const { send } = await setup();
+      await send(board([row('a')]));
+      fireEvent.click(document.querySelector(`[data-tab="${key}"]`) as HTMLElement);
+      await settle();
+      expect(document.querySelectorAll('.new-session')).toHaveLength(1);
+    },
+  );
 
   it('AC6 keyboard: Enter on a card focuses that session', async () => {
     const { api, send } = await setup();

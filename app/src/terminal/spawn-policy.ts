@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { NEW_SESSION } from './commands';
 
 export type AgentCommand = 'cortex' | 'copilot';
 export interface SpawnFs {
@@ -22,4 +23,16 @@ export const resolveSpawn = (command: unknown, folder: unknown, fs: SpawnFs): Sp
   } catch {
     return { ok: false, reason: 'folder is not accessible' };
   }
+};
+
+export type StarterResult =
+  | { ok: true; command: AgentCommand; cwd: string; launch: string }
+  | { ok: false; reason: string };
+
+/** The fixed home folder and flag for the global + Copilot / + Cortex buttons; no user-chosen values. */
+export const resolveStarter = (agent: unknown, home: string, fs: SpawnFs): StarterResult => {
+  if (!isAgentCommand(agent)) return { ok: false, reason: 'command not allowed' };
+  const { folder, launch } = NEW_SESSION[agent];
+  const spawn = resolveSpawn(agent, join(home, folder.replace(/^~\//, '')), fs);
+  return spawn.ok ? { ...spawn, launch } : spawn;
 };

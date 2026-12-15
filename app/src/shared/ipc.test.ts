@@ -1090,3 +1090,46 @@ describe('activateOverlord (AC71)', () => {
     expect(await createIpcHandlers(noOpener).activateOverlord()).toBe('error');
   });
 });
+
+describe('newSession: opens in the embedded tmux terminal', () => {
+  const deps = (): IpcDeps => ({
+    record: () => undefined,
+    focus: vi.fn(async () => 'ok' as const),
+    dismiss: vi.fn(),
+    settings: vi.fn(() => ({ keepOnTop: false, notifyDetails: false, firstRun: false })),
+    setSetting: vi.fn(),
+    openCommand: vi.fn(async () => 'opened' as const),
+  });
+
+  it('starts the owned session and never opens a Terminal window', async () => {
+    const d = { ...deps(), startOwned: vi.fn(async () => 'opened' as const) };
+    expect(await createIpcHandlers(d).newSession('copilot')).toBe('opened');
+    expect(d.startOwned).toHaveBeenCalledWith('copilot');
+    expect(d.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a Terminal window when tmux is unavailable', async () => {
+    const d = { ...deps(), startOwned: vi.fn(async () => 'unavailable' as const) };
+    expect(await createIpcHandlers(d).newSession('cortex')).toBe('opened');
+    expect(d.openCommand).toHaveBeenCalledWith('cd ~/.snowflake/cortex && cortex --bypass');
+  });
+
+  it('a failed owned start is reported, not retried in Terminal', async () => {
+    const d = { ...deps(), startOwned: vi.fn(async () => 'error' as const) };
+    expect(await createIpcHandlers(d).newSession('copilot')).toBe('error');
+    expect(d.openCommand).not.toHaveBeenCalled();
+  });
+
+  it('uses Terminal when there is no embedded terminal at all', async () => {
+    const d = deps();
+    expect(await createIpcHandlers(d).newSession('copilot')).toBe('opened');
+    expect(d.openCommand).toHaveBeenCalledWith('cd ~/.copilot && copilot --yolo');
+  });
+
+  it.each(['zsh', '', null, 5])('rejects %j without starting anything', async (agent) => {
+    const d = { ...deps(), startOwned: vi.fn(async () => 'opened' as const) };
+    expect(await createIpcHandlers(d).newSession(agent)).toBe('invalid');
+    expect(d.startOwned).not.toHaveBeenCalled();
+    expect(d.openCommand).not.toHaveBeenCalled();
+  });
+});

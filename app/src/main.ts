@@ -665,6 +665,7 @@ const handlers = createIpcHandlers({
       );
       child.stdin?.end(JSON.stringify({ session_id: record.sessionId, cwd: record.cwd }));
     }),
+  startOwned: (agent) => embedded.startStarter(agent),
   openCommand: async (command) => {
     const result = await openTerminalWindow(command);
     log('open.result', { result });

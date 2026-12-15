@@ -119,7 +119,7 @@ const BRANCH_TOAST: Record<BranchReply, string> = {
 
 const NEW_TOAST: Record<BranchReply, string> = {
   ...BRANCH_TOAST,
-  opened: 'New session opened in a new terminal',
+  opened: 'New session started',
   invalid: 'Couldn’t start that session',
 };
 
@@ -463,6 +463,25 @@ export function App({ api }: { api: NexusApi }) {
             </div>
           )}
 
+          <div className="new-session flex flex-wrap items-center gap-2">
+            {NEW_SESSIONS.map(({ agent, label, tip }) => (
+              <Tooltip key={agent}>
+                <TooltipTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 text-xs"
+                    onClick={() => void newSession(agent)}
+                  >
+                    <Plus className="size-3.5" />
+                    {label}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-64">{tip}</TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+
           <div
             role="tablist"
             aria-label="Views"
@@ -628,24 +647,6 @@ export function App({ api }: { api: NexusApi }) {
                   <span className="ml-auto text-xs text-muted-foreground tabular-nums">
                     {loaded ? `${visible.length} of ${models.length}` : ''}
                   </span>
-                </div>
-                <div className="new-session flex flex-wrap items-center gap-2">
-                  {NEW_SESSIONS.map(({ agent, label, tip }) => (
-                    <Tooltip key={agent}>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 gap-1 text-xs"
-                          onClick={() => void newSession(agent)}
-                        >
-                          <Plus className="size-3.5" />
-                          {label}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-64">{tip}</TooltipContent>
-                    </Tooltip>
-                  ))}
                 </div>
               </section>
 

@@ -100,6 +100,15 @@ describe('AC-T9 socket dir safety', () => {
   });
 });
 
+describe('new-session launch string', () => {
+  const last = (a: string[]) => a[a.length - 1];
+  it('runs the bare command by default and the launch string (with its flag) when given', () => {
+    const o = { socket: SOCK, session: 'nx-0123abcd', cwd: '/r', command: 'copilot' as const };
+    expect(last(newSessionArgv(o))).toBe('copilot');
+    expect(last(newSessionArgv({ ...o, launch: 'copilot --yolo' }))).toBe('copilot --yolo');
+  });
+});
+
 describe('AC-T10 tmux argv and options', () => {
   it('AC-T10.1 every call ignores user config and uses the private socket', () => {
     const base = baseArgs(SOCK);

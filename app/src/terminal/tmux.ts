@@ -66,6 +66,8 @@ export const newSessionArgv = (o: {
   session: string;
   cwd: string;
   command: 'cortex' | 'copilot';
+  /** Full shell string to run instead of the bare command, e.g. with its no-prompt flag. */
+  launch?: string;
 }): string[] => [
   ...baseArgs(o.socket),
   'new-session',
@@ -83,7 +85,7 @@ export const newSessionArgv = (o: {
   '-l',
   '-i',
   '-c',
-  o.command,
+  o.launch ?? o.command,
 ];
 
 export const attachArgv = (socket: string, session: string): string[] => [

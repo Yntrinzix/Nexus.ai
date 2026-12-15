@@ -224,6 +224,8 @@ export interface IpcDeps {
   writeHandover?: (record: SessionRecord) => Promise<void>;
   /** Opens a new Terminal window running a command main built itself. */
   openCommand?: (command: string) => Promise<'opened' | 'denied' | 'error'>;
+  /** Starts a new session in the embedded tmux terminal; `unavailable` falls back to `openCommand`. */
+  startOwned?: (agent: string) => Promise<'opened' | 'unavailable' | 'error'>;
   /** Asked after the new terminal opens; `close` ends the old one. */
   offerCloseOld?: (record: SessionRecord) => Promise<'close' | 'keep'>;
   /** The session's documents, grouped; main remembers what it listed. */
@@ -451,10 +453,13 @@ export const createIpcHandlers = (deps: IpcDeps) => {
       );
       return command ? deps.openCommand(command) : 'invalid';
     },
-    /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder. */
+    /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder, in tmux when it can. */
     newSession: async (agent: unknown): Promise<BranchReply> => {
       const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
-      return command && deps.openCommand ? deps.openCommand(command) : 'invalid';
+      if (!command || typeof agent !== 'string') return 'invalid';
+      const owned = deps.startOwned ? await deps.startOwned(agent) : 'unavailable';
+      if (owned !== 'unavailable') return owned;
+      return deps.openCommand ? deps.openCommand(command) : 'invalid';
     },
     listWorktrees: async (): Promise<WorktreeVerdict[]> => (await deps.listWorktrees?.()) ?? [],
     removeWorktrees: async (paths: unknown): Promise<RemoveWorktreesReply> =>
