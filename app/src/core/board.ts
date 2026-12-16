@@ -48,6 +48,8 @@ export interface RowView {
   customTitle: boolean;
   /** "4m" since Nexus resumed this session in its own terminal; '' when it did not. */
   resumedAgo: string;
+  /** Running in Nexus's own tmux terminal, not a Terminal.app tab. */
+  owned: boolean;
 }
 
 export interface DismissKey {
@@ -75,6 +77,8 @@ export interface BoardSettings {
   lineage?: Ledger;
   /** Set by derive: ids with a live, open session right now. */
   liveIds?: ReadonlySet<string>;
+  /** Ids Nexus runs in its own tmux sessions. */
+  ownedIds?: ReadonlySet<string>;
 }
 
 export interface BoardSnapshot {
@@ -229,6 +233,7 @@ const toRow = (record: SessionRecord, now: number, settings: BoardSettings): Row
     ...lineageView(record, settings),
     contextLong: contextIsLong(settings.facts?.get(record.sessionId)?.context),
     customTitle: record.customTitle === true,
+    owned: settings.ownedIds?.has(record.sessionId) ?? false,
     tty: record.tty,
     updated: record.updated,
     cwd: record.cwd,

@@ -46,6 +46,7 @@ const row = (over: Partial<RowView> = {}): RowView => ({
   branches: [],
   contextLong: false,
   customTitle: false,
+  owned: false,
   ...over,
 });
 

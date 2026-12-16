@@ -68,6 +68,8 @@ export const newSessionArgv = (o: {
   command: 'cortex' | 'copilot';
   /** Full shell string to run instead of the bare command, e.g. with its no-prompt flag. */
   launch?: string;
+  /** Launch variables for the agent (already validated); identity below always wins. */
+  env?: Record<string, string>;
 }): string[] => [
   ...baseArgs(o.socket),
   'new-session',
@@ -77,6 +79,9 @@ export const newSessionArgv = (o: {
   '-c',
   o.cwd,
   // The server's own environment belongs to its first session, so each session gets its identity here.
+  ...Object.entries(o.env ?? {})
+    .filter(([name]) => name !== 'NEXUS_OWNED' && name !== 'NEXUS_SESSION')
+    .flatMap(([name, value]) => ['-e', `${name}=${value}`]),
   '-e',
   'NEXUS_OWNED=1',
   '-e',

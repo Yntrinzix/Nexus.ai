@@ -16,13 +16,19 @@ import type { SessionRecord } from '../core/record';
 import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
 import type { TreeGraph } from '../core/tree';
 import type { FocusResult, Permission } from '../terminal/adapter';
+import type { TabContent } from '../terminal/close-tab';
 import {
   branchCommand,
+  branchPrompt,
   continueCommand,
+  continueName,
+  continuePrompt,
   freshCommandIn,
   newSessionCommand,
   resumeCommandIn,
+  worktreeSlug,
 } from '../terminal/commands';
+import type { OwnedLaunchRequest } from '../terminal/owned-launch';
 
 /** Bundled into both main and the sandboxed preload, so it must stay free of Node and Electron. */
 export const CH = {
@@ -56,6 +62,7 @@ export const CH = {
   undeferBrief: 'brief:undefer',
   openBriefUrl: 'brief:open-url',
   activateOverlord: 'overlord:activate',
+  transfer: 'session:transfer',
 } as const;
 
 export const AUTOMATION_SETTINGS_URL =
@@ -107,10 +114,27 @@ export type CloseReply =
 export type CloseChoice = 'close' | 'hide' | 'cancel';
 
 /** `opened`: new terminal, old one kept. `replaced`: new terminal, old one closed as offered. */
-export type ContinueReply = 'opened' | 'replaced' | 'denied' | 'error' | 'invalid';
+export type ContinueReply = 'opened' | 'replaced' | 'denied' | 'error' | 'invalid' | 'busy';
+
+/**
+ * Move a Terminal.app session into tmux. `other-content`: the tab holds more than the agent, so it
+ * was left alone. `failed`: the tab closed but the resume did not take (the record stays).
+ */
+export type TransferReply =
+  | 'transferred'
+  | 'cancelled'
+  | 'unavailable'
+  | 'unknown-liveness'
+  | 'other-content'
+  | 'failed'
+  | 'busy'
+  | 'invalid'
+  | 'not-found'
+  | 'still-running'
+  | 'error';
 
 /** `opened`: a new branch session in a new window. */
-export type BranchReply = 'opened' | 'denied' | 'error' | 'invalid';
+export type BranchReply = 'opened' | 'denied' | 'error' | 'invalid' | 'busy';
 
 /** One worktree as `nexus-worktree check|list` judged it. `nexus`: made by a Nexus branch. */
 export interface WorktreeVerdict {
@@ -141,7 +165,7 @@ export type OpenUrlReply = 'opened' | 'invalid' | 'error';
 
 /** `focused`: the live Overlord's tab. `opened`: a new Overlord terminal (AC71). */
 /** `pending`: a launch is already under way (its hook hasn't recorded the session yet). */
-export type OverlordReply = 'focused' | 'opened' | 'pending' | 'denied' | 'error';
+export type OverlordReply = 'focused' | 'opened' | 'pending' | 'denied' | 'error' | 'busy';
 
 /** `updated`: it was already saved; its title and command were refreshed. */
 export type SaveReply = 'saved' | 'updated' | 'invalid' | 'error';
@@ -240,6 +264,22 @@ export interface IpcDeps {
   writeHandover?: (record: SessionRecord) => Promise<void>;
   /** Opens a new Terminal window running a command main built itself. */
   openCommand?: (command: string) => Promise<'opened' | 'denied' | 'error'>;
+  /** Starts Branch, Continue or Overlord in the embedded tmux terminal; `unavailable` falls back to `openCommand`. */
+  startOwnedWith?: (req: OwnedLaunchRequest) => Promise<'opened' | 'unavailable' | 'error'>;
+  /** Pre-flight for Transfer: a window, tmux and a safe socket folder, so closing the tab can't strand the session. */
+  embeddedReady?: () => boolean;
+  /** Whether the resume of this target would pass main's own checks (folder, id, tmux); missing = ready. */
+  resumeReady?: (target: { agent: string; cwd: string; id: string }) => boolean | Promise<boolean>;
+  /** After closeTty said `still-running` or `error`: is the agent process still alive? Missing or throwing = alive. */
+  agentAlive?: (record: SessionRecord) => Promise<boolean>;
+  /** What a record's Terminal tab holds besides the agent. */
+  tabContent?: (record: SessionRecord) => Promise<TabContent>;
+  /** Native question for a busy session; `lost` names what the move stops. */
+  confirmTransfer?: (ask: {
+    kind: 'busy';
+    record: SessionRecord;
+    lost: string;
+  }) => Promise<'go' | 'cancel'>;
   /** Starts a new session in the embedded tmux terminal; `unavailable` falls back to `openCommand`. */
   startOwned?: (agent: string) => Promise<'opened' | 'unavailable' | 'error'>;
   /**
@@ -307,7 +347,8 @@ export interface IpcDeps {
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
 export const createIpcHandlers = (deps: IpcDeps) => {
   const owned = (record: SessionRecord) => {
-    const target = deps.routeOf?.(record);
+    if (!deps.routeOf) return record.nexusSession || undefined;
+    const target = deps.routeOf(record);
     return target?.kind === 'owned' ? target.session : undefined;
   };
   /** A live owned session is focused in Nexus; it is never resumed or focused as a Terminal tab. */
@@ -355,6 +396,33 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     } finally {
       resuming.delete(id);
     }
+  };
+  /** One launch at a time per `kind:id`; a duplicate is `busy` and starts nothing. */
+  const inFlight = new Set<string>();
+  const once = async <T>(key: string, run: () => Promise<T>): Promise<T | 'busy'> => {
+    if (inFlight.has(key)) return 'busy';
+    inFlight.add(key);
+    try {
+      return await run();
+    } finally {
+      inFlight.delete(key);
+    }
+  };
+  /** Embedded tmux first; Terminal.app only when tmux is unavailable. A failed start opens no window. */
+  const startOrFallback = async (
+    req: OwnedLaunchRequest,
+    command: string,
+  ): Promise<'opened' | 'denied' | 'error'> => {
+    let started: 'opened' | 'unavailable' | 'error' = 'unavailable';
+    if (deps.startOwnedWith) {
+      try {
+        started = await deps.startOwnedWith(req);
+      } catch {
+        return 'error';
+      }
+    }
+    if (started !== 'unavailable') return started;
+    return deps.openCommand ? deps.openCommand(command) : 'error';
   };
   return {
     focusSession: async (id: unknown): Promise<FocusReply> => {
@@ -482,16 +550,30 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     /** Writes a handover, opens the same agent in a new window pointed at it, then offers to close the old tab. */
     continueSession: async (id: unknown): Promise<ContinueReply> => {
       const record = isSessionId(id) ? deps.record(id) : undefined;
-      if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+      if (!record || record.sessionId.startsWith('proc-')) return 'invalid';
       const command = continueCommand(record.agent, record.cwd, record.sessionId, record.title);
       if (!command) return 'invalid';
-      await deps.writeHandover?.(record);
-      const opened = await deps.openCommand(command);
-      if (opened !== 'opened') return opened;
-      const live = record.tty !== '' && !owned(record) && !deps.isGone?.(record.sessionId);
-      if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
-      if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
-      return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';
+      return once(`continue:${record.sessionId}`, async (): Promise<ContinueReply> => {
+        await deps.writeHandover?.(record);
+        const opened = await startOrFallback(
+          {
+            kind: 'continue',
+            agent: record.agent,
+            cwd: record.cwd,
+            prompt: continuePrompt(record.agent, record.sessionId, record.title),
+            env: {
+              NEXUS_PREVIOUS_SESSION: record.sessionId,
+              NEXUS_SESSION_TITLE: continueName(record.title, record.sessionId),
+            },
+          },
+          command,
+        );
+        if (opened !== 'opened') return opened;
+        const live = record.tty !== '' && !owned(record) && !deps.isGone?.(record.sessionId);
+        if (!live || !deps.offerCloseOld || !deps.closeTty) return 'opened';
+        if ((await deps.offerCloseOld(record)) !== 'close') return 'opened';
+        return (await deps.closeTty(record.tty)) === 'closed' ? 'replaced' : 'opened';
+      });
     },
     /** The parent's tab if it's still open, else a new terminal resuming it where it ran. */
     openParent: async (id: unknown): Promise<ParentReply> => {
@@ -525,7 +607,7 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     /** A new session that starts small and recalls the parent's history only when asked. */
     branchSession: async (id: unknown): Promise<BranchReply> => {
       const record = isSessionId(id) ? deps.record(id) : undefined;
-      if (!record || record.sessionId.startsWith('proc-') || !deps.openCommand) return 'invalid';
+      if (!record || record.sessionId.startsWith('proc-')) return 'invalid';
       const at = (deps.now?.() ?? new Date()).toISOString();
       const name =
         deps.branchName?.(record) ?? `${record.title || record.sessionId.slice(0, 8)} (branch)`;
@@ -538,15 +620,104 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         name,
         deps.worktreeForks?.() ?? true,
       );
-      return command ? deps.openCommand(command) : 'invalid';
+      if (!command) return 'invalid';
+      return once(`branch:${record.sessionId}`, () =>
+        startOrFallback(
+          {
+            kind: 'branch',
+            agent: record.agent,
+            cwd: record.cwd,
+            prompt: branchPrompt(record.agent, record.sessionId, record.title, at),
+            env: {
+              NEXUS_PREVIOUS_SESSION: record.sessionId,
+              NEXUS_LINK_KIND: 'branch',
+              NEXUS_SESSION_TITLE: name,
+            },
+            ...((deps.worktreeForks?.() ?? true)
+              ? { worktreeSlug: worktreeSlug(name, record.sessionId) }
+              : {}),
+          },
+          command,
+        ),
+      );
+    },
+    /**
+     * Moves a session from its Terminal.app tab into tmux: the tab closes first, then the same id
+     * resumes in the embedded terminal. Every refusal happens before anything is closed.
+     */
+    transferSession: async (id: unknown): Promise<TransferReply> => {
+      const record = isSessionId(id) ? deps.record(id) : undefined;
+      if (
+        !record ||
+        record.sessionId.startsWith('proc-') ||
+        (record.agent !== 'cortex' && record.agent !== 'copilot') ||
+        !record.cwd ||
+        !record.tty ||
+        owned(record) ||
+        deps.isGone?.(record.sessionId)
+      )
+        return 'invalid';
+      const { closeTty, resumeOwned, tabContent } = deps;
+      if (resuming.has(record.sessionId)) return 'busy';
+      resuming.add(record.sessionId);
+      const target = { agent: record.agent, cwd: record.cwd, id: record.sessionId };
+      /** Everything that must hold right before the tab is touched; the tab's content is read fresh. */
+      const refusal = async (): Promise<
+        { reply: TransferReply } | { content: Exclude<TabContent, 'unknown' | 'other'> }
+      > => {
+        if (!deps.embeddedReady?.() || !closeTty || !resumeOwned || !tabContent)
+          return {
+            reply: !tabContent && deps.embeddedReady?.() ? 'unknown-liveness' : 'unavailable',
+          };
+        if (!(await (deps.resumeReady?.(target) ?? true))) return { reply: 'unavailable' };
+        if (!deps.canJudgeLiveness?.()) return { reply: 'unknown-liveness' };
+        const content = await tabContent(record).catch((): TabContent => 'unknown');
+        if (content === 'unknown') return { reply: 'unknown-liveness' };
+        // Never offered a way through: the other work in that tab would be hung up with the agent.
+        if (content === 'other') return { reply: 'other-content' };
+        return { content };
+      };
+      try {
+        const first = await refusal();
+        if ('reply' in first) return first.reply;
+        // Busy is judged after the tab was read: the state may have moved meanwhile.
+        if ((deps.record(record.sessionId) ?? record).state === 'thinking') {
+          const answer = await deps.confirmTransfer?.({
+            kind: 'busy',
+            record,
+            lost: 'The turn in progress and any tools it is running stop, and what it was doing is not carried over.',
+          });
+          if (answer !== 'go') return 'cancelled';
+          const again = await refusal();
+          if ('reply' in again) return again.reply;
+        }
+        const closed = await closeTty?.(record.tty);
+        // not-found: the tab is already gone. Otherwise a tab that did not close is only a stop
+        // while the agent may still be running; a dead agent is safe to resume.
+        if (closed !== 'closed' && closed !== 'not-found') {
+          const alive = await (deps.agentAlive?.(record) ?? Promise.resolve(true)).catch(
+            () => true,
+          );
+          if (alive) return closed ?? 'error';
+        }
+        try {
+          return (await resumeOwned?.(target)) === 'opened' ? 'transferred' : 'failed';
+        } catch {
+          return 'failed';
+        }
+      } finally {
+        resuming.delete(record.sessionId);
+      }
     },
     /** A fresh Copilot (--yolo) or Cortex (--bypass) session in its own home folder, in tmux when it can. */
     newSession: async (agent: unknown): Promise<BranchReply> => {
       const command = typeof agent === 'string' ? newSessionCommand(agent) : null;
       if (!command || typeof agent !== 'string') return 'invalid';
-      const owned = deps.startOwned ? await deps.startOwned(agent) : 'unavailable';
-      if (owned !== 'unavailable') return owned;
-      return deps.openCommand ? deps.openCommand(command) : 'invalid';
+      return once(`new:${agent}`, async (): Promise<BranchReply> => {
+        const started = deps.startOwned ? await deps.startOwned(agent) : 'unavailable';
+        if (started !== 'unavailable') return started;
+        return deps.openCommand ? deps.openCommand(command) : 'invalid';
+      });
     },
     listWorktrees: async (): Promise<WorktreeVerdict[]> => (await deps.listWorktrees?.()) ?? [],
     removeWorktrees: async (paths: unknown): Promise<RemoveWorktreesReply> =>
@@ -591,19 +762,24 @@ export const createIpcHandlers = (deps: IpcDeps) => {
      * Focuses the live Overlord, else starts one (AC71). A record whose terminal is gone gets a fresh launch rather
      * than blocking Activate; a launch still waiting for its hook blocks a second one.
      */
-    activateOverlord: async (): Promise<OverlordReply> => {
-      const live = deps.liveOverlord?.();
-      if (live?.tty) {
-        const result = await deps.focus(live.tty);
-        if (result === 'ok') return 'focused';
-        if (result === 'denied') return 'denied';
-      }
-      if (!deps.openCommand || !deps.overlordCommand || !deps.claimOverlordLaunch) return 'error';
-      const code = await deps.claimOverlordLaunch();
-      if (code === null) return 'pending';
-      const command = deps.overlordCommand(code);
-      return command === null ? 'error' : deps.openCommand(command);
-    },
+    activateOverlord: async (): Promise<OverlordReply> =>
+      once('overlord:live', async (): Promise<OverlordReply> => {
+        const live = deps.liveOverlord?.();
+        const ownedReply = await focusOwned(live);
+        if (ownedReply === 'focused' || ownedReply === 'denied') return ownedReply;
+        // Cannot tell whether its tmux session is alive: never start a second Overlord.
+        if (ownedReply === 'unknown') return 'error';
+        if (live?.tty && !(live && owned(live))) {
+          const result = await deps.focus(live.tty);
+          if (result === 'ok') return 'focused';
+          if (result === 'denied') return 'denied';
+        }
+        if (!deps.openCommand || !deps.overlordCommand || !deps.claimOverlordLaunch) return 'error';
+        const code = await deps.claimOverlordLaunch();
+        if (code === null) return 'pending';
+        const command = deps.overlordCommand(code);
+        return command === null ? 'error' : startOrFallback({ kind: 'overlord', code }, command);
+      }),
     getSettings: (): SettingsView => deps.settings(),
     setSetting: (key: unknown, value: unknown): boolean => {
       if (!isSettingKey(key) || typeof value !== 'boolean') return false;

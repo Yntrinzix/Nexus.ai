@@ -21,6 +21,7 @@ const ACTIVATE_NOTE: Record<OverlordReply, string> = {
   pending: 'Overlord is still starting',
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t start Overlord',
+  busy: 'Overlord is already starting',
 };
 
 const NO_FOCUS: ReadonlySet<string> = new Set();

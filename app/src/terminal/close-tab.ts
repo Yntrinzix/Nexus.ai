@@ -103,3 +103,59 @@ export const closeTerminalTab = async (
     return 'error';
   }
 };
+
+export type TabContent = 'agent-only' | 'other' | 'unknown';
+
+export interface Proc {
+  pid: number;
+  ppid: number;
+  command: string;
+}
+
+/** What may share a tab with the agent: the login and shell that started it. */
+const SHELLS = new Set(['login', 'zsh', 'bash', 'sh', 'fish']);
+
+const isShell = (command: string) => SHELLS.has(command.replace(/^-/, ''));
+
+/**
+ * Whether the tab holds anything besides the agent: its login and shell, the agent itself and
+ * its descendants (its tools) are fine. Anything unreadable is `unknown`, never `agent-only`.
+ */
+export const inspectTab = async (
+  tty: string,
+  agentPid: number | undefined,
+  deps: { procsOn: (tty: string) => Promise<Proc[]> },
+): Promise<TabContent> => {
+  const name = TTY_PATTERN.exec(tty)?.[1];
+  if (!name || agentPid === undefined) return 'unknown';
+  let procs: Proc[];
+  try {
+    procs = await deps.procsOn(name);
+  } catch {
+    return 'unknown';
+  }
+  if (!procs.some((proc) => proc.pid === agentPid)) return 'unknown';
+  const agentTree = new Set([agentPid]);
+  // Repeat until no new child joins: ps lists in pid order, which is not parent-first.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const proc of procs)
+      if (agentTree.has(proc.ppid) && !agentTree.has(proc.pid)) {
+        agentTree.add(proc.pid);
+        grew = true;
+      }
+  }
+  return procs.every((proc) => agentTree.has(proc.pid) || isShell(proc.command))
+    ? 'agent-only'
+    : 'other';
+};
+
+const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(.+)$/;
+
+export const defaultProcsOn = async (tty: string): Promise<Proc[]> =>
+  (await run('ps', ['-t', tty, '-o', 'pid=,ppid=,comm='])).split('\n').flatMap((line) => {
+    const [, pid, ppid, command] = PS_LINE.exec(line) ?? [];
+    return pid && ppid && command
+      ? [{ pid: Number(pid), ppid: Number(ppid), command: command.split('/').pop() ?? command }]
+      : [];
+  });

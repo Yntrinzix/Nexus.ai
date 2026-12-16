@@ -15,6 +15,7 @@ import type {
   SaveReply,
   SettingKey,
   SettingsView,
+  TransferReply,
 } from '../shared/ipc';
 import { isSessionId } from '../shared/ipc';
 import {
@@ -109,6 +110,7 @@ const CONTINUE_TOAST: Record<ContinueReply, string> = {
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t open a new terminal',
   invalid: 'This session can’t be continued from Nexus',
+  busy: 'Already continuing that session',
 };
 
 const BRANCH_TOAST: Record<BranchReply, string> = {
@@ -116,6 +118,7 @@ const BRANCH_TOAST: Record<BranchReply, string> = {
   denied: 'Nexus isn’t allowed to control Terminal',
   error: 'Couldn’t open a new terminal',
   invalid: 'This session can’t be branched from Nexus',
+  busy: 'Already starting that session',
 };
 
 const NEW_TOAST: Record<BranchReply, string> = {
@@ -165,6 +168,20 @@ const CLOSE_TOAST: Partial<Record<CloseReply, string>> = {
   'not-found': 'That Terminal tab was already closed',
   'still-running': 'Something in that tab is still running: close it in Terminal',
   error: "Couldn't close that terminal",
+};
+
+const TRANSFER_TOAST: Partial<Record<TransferReply, string>> = {
+  transferred: 'Moved into the embedded terminal',
+  unavailable: 'The embedded terminal isn’t available (needs tmux): the session stays in Terminal',
+  'unknown-liveness': RESUME_TOAST['unknown-liveness'],
+  'other-content': 'That tab holds other work besides the agent: nothing was closed',
+  failed:
+    'Couldn’t resume that session in the embedded terminal; its tab is closed. Click the card to retry, or Start fresh',
+  busy: 'Already moving that session',
+  'not-found': 'That Terminal tab was already closed: nothing was moved',
+  'still-running': 'Something in that tab is still running: the session wasn’t moved',
+  error: 'Couldn’t move that session: its Terminal tab didn’t close',
+  invalid: 'That session can’t be moved from Nexus',
 };
 
 const SAVE_TOAST: Record<SaveReply, string> = {
@@ -327,12 +344,36 @@ export function App({ api }: { api: NexusApi }) {
     update((s) => dismissRow(s, id));
   };
 
-  const continueSession = async (id: string) => show(CONTINUE_TOAST[await api.continueSession(id)]);
+  // One launch per kind:id in flight; its button stays disabled until main answers.
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
+  const launch = async (key: string, run: () => Promise<void>) => {
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setPending(new Set(inFlight.current));
+    try {
+      await run();
+    } finally {
+      inFlight.current.delete(key);
+      setPending(new Set(inFlight.current));
+    }
+  };
 
-  const branchSession = async (id: string) => show(BRANCH_TOAST[await api.branchSession(id)]);
+  const continueSession = (id: string) =>
+    launch(`continue:${id}`, async () => show(CONTINUE_TOAST[await api.continueSession(id)]));
+
+  const branchSession = (id: string) =>
+    launch(`branch:${id}`, async () => show(BRANCH_TOAST[await api.branchSession(id)]));
+  const transferSession = async (id: string) => {
+    const reply = await api.transferSession(id);
+    const message = TRANSFER_TOAST[reply];
+    if (message) show(message);
+    // The tab is closed and the resume failed: same dead-card state, with Start fresh.
+    if (reply === 'failed') update((s) => applyFocusOutcome(s, id, 'not-found'));
+  };
   const startFresh = async (id: string) => show(NEW_TOAST[await api.startFresh(id)]);
-  const newSession = async (agent: 'copilot' | 'cortex') =>
-    show(NEW_TOAST[await api.newSession(agent)]);
+  const newSession = (agent: 'copilot' | 'cortex') =>
+    launch(`new:${agent}`, async () => show(NEW_TOAST[await api.newSession(agent)]));
 
   const openDoc = async (id: string, path: string) => {
     const message = DOC_TOAST[await api.openDoc(id, path)];
@@ -487,6 +528,7 @@ export function App({ api }: { api: NexusApi }) {
                     size="sm"
                     variant="outline"
                     className="h-7 gap-1 text-xs"
+                    disabled={pending.has(`new:${agent}`)}
                     onClick={() => void newSession(agent)}
                   >
                     <Plus className="size-3.5" />
@@ -542,6 +584,7 @@ export function App({ api }: { api: NexusApi }) {
                 onOpenParent: (id) => void openParent(id),
                 onRename: (id, title) => void api.renameSession(id, title),
                 onBranch: (id) => void branchSession(id),
+                onTransfer: (id) => void transferSession(id),
                 onStartFresh: (id) => void startFresh(id),
                 onListDocs: api.listDocs,
                 onOpenDoc: (id, path) => void openDoc(id, path),
@@ -697,6 +740,7 @@ export function App({ api }: { api: NexusApi }) {
                     <SessionCard
                       key={model.id}
                       model={model}
+                      pending={pending}
                       onFocus={(id) => void focus(id)}
                       onDismiss={(id) => void dismiss(id)}
                       onCopyResume={(id) => void copyResume(id)}
@@ -705,6 +749,7 @@ export function App({ api }: { api: NexusApi }) {
                       onOpenParent={(id) => void openParent(id)}
                       onRename={(id, title) => void api.renameSession(id, title)}
                       onBranch={(id) => void branchSession(id)}
+                      onTransfer={(id) => void transferSession(id)}
                       onStartFresh={(id) => void startFresh(id)}
                       onListDocs={api.listDocs}
                       onOpenDoc={(id, path) => void openDoc(id, path)}

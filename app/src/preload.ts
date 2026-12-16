@@ -21,6 +21,7 @@ import {
   type SetProviderReply,
   type SettingKey,
   type SettingsView,
+  type TransferReply,
   type WorktreeVerdict,
 } from './shared/ipc';
 
@@ -45,6 +46,8 @@ const api = {
   /** A new Copilot or Cortex terminal; main builds the command. */
   newSession: (agent: 'copilot' | 'cortex'): Promise<BranchReply> =>
     ipcRenderer.invoke(CH.newSession, agent),
+  /** Moves a Terminal.app session into the embedded tmux terminal; main checks and asks first. */
+  transferSession: (id: string): Promise<TransferReply> => ipcRenderer.invoke(CH.transfer, id),
   /** A dead card: a new session of the same agent in the same folder; main builds the command. */
   startFresh: (id: string): Promise<BranchReply> => ipcRenderer.invoke(CH.startFresh, id),
   /** Documents and knowledge behind a session, grouped. */

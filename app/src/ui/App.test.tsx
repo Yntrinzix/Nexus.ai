@@ -26,6 +26,7 @@ import type {
   SaveReply,
   SetProviderReply,
   SettingsView,
+  TransferReply,
   WorktreeVerdict,
 } from '../shared/ipc';
 import { App } from './App';
@@ -61,6 +62,7 @@ const row = (id: string, over: Partial<RowView> = {}): RowView => ({
   branches: [],
   contextLong: false,
   customTitle: false,
+  owned: false,
   ...over,
 });
 
@@ -100,6 +102,7 @@ const setup = async (startOn: string | null = 'Sessions') => {
     branchSession: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
     startFresh: vi.fn(async (_id: string): Promise<BranchReply> => 'opened'),
     newSession: vi.fn(async (_agent: string): Promise<BranchReply> => 'opened'),
+    transferSession: vi.fn(async (_id: string): Promise<TransferReply> => 'transferred'),
     listDocs: vi.fn(
       async (_id: string): Promise<DocLinkGroup[]> => [
         {

@@ -44,7 +44,7 @@ const DASH = '6 5';
 const FIT = { padding: 0.12, maxZoom: 1 };
 const REFIT_MS = 1500;
 
-export type CardHandlers = Omit<SessionCardProps, 'model' | 'inactive'>;
+export type CardHandlers = Omit<SessionCardProps, 'model' | 'inactive' | 'pending'>;
 
 interface NodeData extends Record<string, unknown> {
   node: TreeNode;

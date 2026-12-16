@@ -506,6 +506,13 @@ def main(argv):
                 rec["tty"], inner = session_ttys(pid)
                 if inner and inner != rec["tty"]:
                     rec["innerTty"] = inner
+                owned = nexus_session()
+                if owned:  # resumed inside Nexus's tmux: the record follows the pane
+                    rec["nexusSession"] = owned
+                    rec["termSessionId"] = ""
+                else:  # resumed in Terminal: any earlier owner is stale
+                    rec.pop("nexusSession", None)
+                    rec["termSessionId"] = os.environ.get("TERM_SESSION_ID", "")
         new = apply(rec, kind, p, now)
         if new is None:
             forget(path)

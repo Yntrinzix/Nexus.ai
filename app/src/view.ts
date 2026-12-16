@@ -77,6 +77,8 @@ export interface RowModel {
   /** Offer "Continue in new terminal": long context on a session Nexus can relaunch. */
   canContinue: boolean;
   customTitle: boolean;
+  /** Offer Transfer: a live Terminal.app session with a Nexus record, of an agent Nexus can resume. */
+  canTransfer: boolean;
 }
 
 const toneOf = (row: RowView): Tone => {
@@ -138,6 +140,13 @@ export const rowModel = (row: RowView, notFoundIds: ReadonlySet<string>): RowMod
     branches: row.branches,
     canBranch: !row.id.startsWith('proc-') && (row.agent === 'cortex' || row.agent === 'copilot'),
     customTitle: row.customTitle,
+    canTransfer:
+      !row.owned &&
+      !row.gone &&
+      row.tty !== '' &&
+      row.source !== 'process' &&
+      !row.id.startsWith('proc-') &&
+      (row.agent === 'cortex' || row.agent === 'copilot'),
     canContinue:
       row.contextLong &&
       !row.gone &&

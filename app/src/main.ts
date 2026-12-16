@@ -78,10 +78,11 @@ import {
   trayTitle,
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
-import { closeTerminalTab } from './terminal/close-tab';
+import { closeTerminalTab, defaultProcsOn, inspectTab } from './terminal/close-tab';
 import { resumeCommandIn } from './terminal/commands';
 import { createEmbeddedTerminal } from './terminal/embedded';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
+import { startOwnedChecked } from './terminal/owned-start';
 import {
   listWorktrees,
   offerCleanup,
@@ -232,6 +233,9 @@ const snapshot = () =>
     goneIds,
     facts,
     lineage: ledger,
+    ownedIds: new Set(
+      [...records.values()].filter((r) => routeOf(r).kind === 'owned').map((r) => r.sessionId),
+    ),
   });
 
 const showWindow = () => {
@@ -567,6 +571,12 @@ const dismiss = (id: string, key: DismissKey) => {
   render();
 };
 
+const overlordPromptNow = () =>
+  overlordPrompt(
+    path.join(config.aiHome, 'Briefs', `${localDate(new Date())}.brief.json`),
+    config.sessionsDir,
+  );
+
 const handlers = createIpcHandlers({
   record: (id) => records.get(id),
   isGone: (id) => goneIds.has(id),
@@ -702,6 +712,56 @@ const handlers = createIpcHandlers({
       child.stdin?.end(JSON.stringify({ session_id: record.sessionId, cwd: record.cwd }));
     }),
   startOwned: (agent) => embedded.startStarter(agent),
+  startOwnedWith: async (req) => {
+    const result = await startOwnedChecked(req, {
+      ready: () => embedded.ready(),
+      valid: (r) => embedded.validOwned(r, overlordPromptNow()),
+      runWorktree,
+      isDir: (dir) => {
+        try {
+          return statSync(dir).isDirectory();
+        } catch {
+          return false;
+        }
+      },
+      start: (r) => embedded.startWith(r, overlordPromptNow()),
+    });
+    log('start.owned', { kind: req.kind, result });
+    return result;
+  },
+  embeddedReady: () => embedded.ready(),
+  resumeReady: (target) => embedded.resumeReady(target),
+  // Only a definitely-dead pid counts as gone; no pid or any other error means it may be alive.
+  agentAlive: async (record) => {
+    if (!record.pid) return true;
+    try {
+      process.kill(record.pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+    }
+  },
+  tabContent: (record) => inspectTab(record.tty, record.pid, { procsOn: defaultProcsOn }),
+  confirmTransfer: async ({ record, lost }) => {
+    const options = {
+      type: 'warning' as const,
+      buttons: ['Close Tab and Resume Here', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Move this busy session into Nexus?',
+      detail: [
+        `${AGENT_NAME[record.agent] ?? record.agent}: ${record.title || record.sessionId.slice(0, 8)}`,
+        '',
+        'It is working right now. Its Terminal tab closes first, then the same session resumes here.',
+        lost,
+        ...[unsavedWarning(facts.get(record.sessionId))].filter(Boolean),
+      ].join('\n'),
+    };
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return response === 0 ? 'go' : 'cancel';
+  },
   resumeOwned: async (target) => {
     const result = await embedded.resume(target);
     log('resume.owned', { id: target.id, result });
@@ -809,14 +869,7 @@ const handlers = createIpcHandlers({
     await writeFile(file, code, { mode: 0o600 });
     return code;
   },
-  overlordCommand: (code) =>
-    overlordCommand(
-      overlordPrompt(
-        path.join(config.aiHome, 'Briefs', `${localDate(new Date())}.brief.json`),
-        config.sessionsDir,
-      ),
-      code,
-    ),
+  overlordCommand: (code) => overlordCommand(overlordPromptNow(), code),
   // Read fresh each time, so a save never overwrites edits made while Nexus was open.
   listSaved: () => readSaved(savedFile),
   storeSaved: (list) => writeSaved(savedFile, list),
@@ -847,6 +900,13 @@ const registerIpc = () => {
   ipcMain.handle(CH.branch, async (event, id: unknown) => {
     if (!trusted(event)) return 'invalid';
     const reply = await handlers.branchSession(id);
+    rescan();
+    return reply;
+  });
+  ipcMain.handle(CH.transfer, async (event, id: unknown) => {
+    if (!trusted(event)) return 'invalid';
+    const reply = await handlers.transferSession(id);
+    log('transfer.result', { id, reply });
     rescan();
     return reply;
   });

@@ -20,6 +20,9 @@ export const continuePrompt = (agent: string, id: string, title: string) =>
     'Then summarise where things stand in a few lines and ask me what is next.',
   ].join(' ');
 
+export const continueName = (title: string, parentId: string) =>
+  `${title || parentId.slice(0, 8)} (cont.)`;
+
 /** `cd <cwd> && NEXUS_PREVIOUS_SESSION=<id> <agent> <prompt>`; null if anything can't be made safe. */
 export const continueCommand = (agent: string, cwd: string, parentId: string, title: string) => {
   if (!SESSION_ID.test(parentId) || (agent !== 'cortex' && agent !== 'copilot') || !cwd)
@@ -27,7 +30,7 @@ export const continueCommand = (agent: string, cwd: string, parentId: string, ti
   const prompt = shellQuote(continuePrompt(agent, parentId, title));
   const launch = agent === 'copilot' ? `copilot -i ${prompt}` : `cortex ${prompt}`;
   // The hook titles the new card after its parent; it would otherwise be the prompt's first words.
-  const name = `${title || parentId.slice(0, 8)} (cont.)`;
+  const name = continueName(title, parentId);
   return `cd ${shellQuote(cwd)} && NEXUS_PREVIOUS_SESSION=${shellQuote(parentId)} NEXUS_SESSION_TITLE=${shellQuote(name)} ${launch}`;
 };
 
@@ -151,7 +154,7 @@ export const overlordPrompt = (briefJsonPath: string, sessionsDir: string) =>
 
 /** `cd ~ && NEXUS_ROLE=overlord ~/.ai/harness/bin/overlord <prompt>` (AC71). */
 /** The one-time code ties the role to this launch only; children that inherit NEXUS_ROLE stay ordinary (AC69). */
-const LAUNCH_CODE = /^[0-9a-f]{10,64}$/;
+export const LAUNCH_CODE = /^[0-9a-f]{10,64}$/;
 
 export const overlordCommand = (prompt: string, code: string): string | null =>
   LAUNCH_CODE.test(code)

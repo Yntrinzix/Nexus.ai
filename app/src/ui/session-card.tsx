@@ -16,6 +16,7 @@ import {
   Gauge,
   GitBranch,
   Info,
+  MoveRight,
   NotebookPen,
   Pencil,
   ShieldAlert,
@@ -42,6 +43,8 @@ import { cn } from './lib/utils';
 
 export interface SessionCardProps {
   model: RowModel;
+  /** `kind:id` launches in flight: their buttons are disabled until main answers. */
+  pending?: ReadonlySet<string> | undefined;
   onFocus: (id: string) => void;
   onDismiss: (id: string) => void;
   onCopyResume: (id: string) => void;
@@ -50,6 +53,7 @@ export interface SessionCardProps {
   onOpenParent: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onBranch: (id: string) => void;
+  onTransfer: (id: string) => void;
   /** Dead card only: a new session of the same agent in the same folder. */
   onStartFresh?: ((id: string) => void) | undefined;
   onListDocs: (id: string) => Promise<DocLinkGroup[]>;
@@ -67,6 +71,7 @@ const stopKeys = (event: KeyboardEvent) => event.stopPropagation();
 
 export function SessionCard({
   model,
+  pending,
   onFocus,
   onDismiss,
   onCopyResume,
@@ -75,6 +80,7 @@ export function SessionCard({
   onOpenParent,
   onRename,
   onBranch,
+  onTransfer,
   onStartFresh,
   onListDocs,
   onOpenDoc,
@@ -225,9 +231,20 @@ export function SessionCard({
             label="Branch"
             tip="Branch: a new session that starts small and recalls this one's history only when you ask about it"
             className="branch"
+            disabled={pending?.has(`branch:${model.id}`)}
             onClick={() => onBranch(model.id)}
           >
             <GitBranch />
+          </IconAction>
+        )}
+        {model.canTransfer && (
+          <IconAction
+            label="Transfer to tmux"
+            tip="Close this Terminal tab and resume the same session in Nexus's embedded terminal"
+            className="transfer"
+            onClick={() => onTransfer(model.id)}
+          >
+            <MoveRight />
           </IconAction>
         )}
         <DocsAction model={model} onListDocs={onListDocs} onOpenDoc={onOpenDoc} />
@@ -237,6 +254,7 @@ export function SessionCard({
             tip="Context is getting long: write a handover, then continue in a new terminal"
             variant="outline"
             className="continue border-amber-500/40 text-amber-200"
+            disabled={pending?.has(`continue:${model.id}`)}
             onClick={() => onContinue(model.id)}
           >
             <Split />
@@ -654,6 +672,7 @@ function IconAction({
   tip,
   variant = 'secondary',
   className,
+  disabled,
   onClick,
   children,
 }: {
@@ -661,6 +680,7 @@ function IconAction({
   tip: string;
   variant?: 'default' | 'secondary' | 'outline';
   className?: string;
+  disabled?: boolean | undefined;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -671,6 +691,7 @@ function IconAction({
           size="icon-sm"
           variant={variant}
           aria-label={label}
+          disabled={disabled}
           className={cn('[&_svg]:size-3.5', className)}
           onClick={isolate(onClick)}
           onKeyDown={stopKeys}
