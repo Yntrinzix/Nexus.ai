@@ -393,7 +393,13 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
   }): Promise<'opened' | 'unavailable' | 'failed' | 'refused'> => {
     const tmux = usableTmux();
     if (!tmux) return 'unavailable';
-    const spawn = resolveResume(target.agent, target.id, target.cwd, { realpathSync, statSync });
+    const spawn = resolveResume(
+      target.agent,
+      target.id,
+      target.cwd,
+      { realpathSync, statSync },
+      homedir(),
+    );
     if (!spawn.ok) {
       log('terminal.resume-refused', { reason: spawn.reason });
       return 'refused';
@@ -523,7 +529,7 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     /** True when resuming this target would pass main's own checks: tmux, folder and id. */
     resumeReady: (target: { agent: string; cwd: string; id: string }) =>
       usableTmux() !== null &&
-      resolveResume(target.agent, target.id, target.cwd, { realpathSync, statSync }).ok,
+      resolveResume(target.agent, target.id, target.cwd, { realpathSync, statSync }, homedir()).ok,
     refresh,
     /** Board card click: attach and show that session. Panes are re-read so a new session is known. */
     focus: async (name: string): Promise<FocusResult> => {

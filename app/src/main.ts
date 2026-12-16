@@ -78,7 +78,7 @@ import {
   trayTitle,
 } from './shared/ipc';
 import { createAdapter } from './terminal/adapter';
-import { closeTerminalTab, defaultProcsOn, inspectTab } from './terminal/close-tab';
+import { closeTerminalTab, defaultProcsOn, defaultTtyOf, inspectTab } from './terminal/close-tab';
 import { resumeCommandIn } from './terminal/commands';
 import { createEmbeddedTerminal } from './terminal/embedded';
 import { startForkWatch } from './terminal/fork-watch';
@@ -746,7 +746,8 @@ const handlers = createIpcHandlers({
       return (error as NodeJS.ErrnoException).code !== 'ESRCH';
     }
   },
-  tabContent: (record) => inspectTab(record.tty, record.pid, { procsOn: defaultProcsOn }),
+  tabContent: (record) =>
+    inspectTab(record.tty, record.pid, { procsOn: defaultProcsOn, ttyOf: defaultTtyOf }),
   confirmTransfer: async ({ record, lost }) => {
     const options = {
       type: 'warning' as const,

@@ -24,7 +24,24 @@ const deps = (procs: Proc[] | Error) => ({
     return procs;
   }),
 });
-const inspect = (tty: string, pid: number | undefined, d: ReturnType<typeof deps>) =>
+// A tab run through a wrapper such as kiro-cli-term: the agent lives on a nested pty.
+const wrappedOuter: Proc[] = [
+  { pid: 10, ppid: 1, command: 'login' },
+  { pid: 11, ppid: 10, command: 'kiro-cli-term' },
+];
+const wrappedInner: Proc[] = [
+  { pid: 20, ppid: 11, command: 'zsh' },
+  { pid: 21, ppid: 20, command: 'copilot' },
+];
+const wrapped = (inner: Proc[], innerTty = 'ttys033') => ({
+  procsOn: vi.fn(async (tty: string) => (tty === 'ttys004' ? wrappedOuter : inner)),
+  ttyOf: vi.fn(async () => innerTty),
+});
+const inspect = (
+  tty: string,
+  pid: number | undefined,
+  d: ReturnType<typeof deps> | ReturnType<typeof wrapped>,
+) =>
   // biome-ignore lint/suspicious/noExplicitAny: inspectTab does not exist yet (red phase)
   (closeTab as any).inspectTab(tty, pid, d) as Promise<string>;
 
@@ -83,4 +100,19 @@ describe('inspectTab', () => {
       expect(d.procsOn).not.toHaveBeenCalled();
     },
   );
+
+  it('a wrapper tab whose agent runs on a nested pty is agent-only', async () => {
+    const d = wrapped(wrappedInner);
+    expect(await inspect('/dev/ttys004', 21, d)).toBe('agent-only');
+    expect(d.ttyOf).toHaveBeenCalledWith(21);
+  });
+
+  it('an editor on the nested pty of a wrapper tab is other content', async () => {
+    const d = wrapped([...wrappedInner, { pid: 22, ppid: 20, command: 'vim' }]);
+    expect(await inspect('/dev/ttys004', 21, d)).toBe('other');
+  });
+
+  it.each(['', '/dev/tty', 'ttys033; rm'])('a bad nested tty %j is unknown', async (inner) => {
+    expect(await inspect('/dev/ttys004', 21, wrapped(wrappedInner, inner))).toBe('unknown');
+  });
 });
