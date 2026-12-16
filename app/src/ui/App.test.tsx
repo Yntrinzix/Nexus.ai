@@ -63,6 +63,7 @@ const row = (id: string, over: Partial<RowView> = {}): RowView => ({
   contextLong: false,
   customTitle: false,
   owned: false,
+  active: false,
   ...over,
 });
 
@@ -572,6 +573,24 @@ describe('renderer', () => {
     fireEvent.keyDown(card('a') as HTMLElement, { key: 'Enter' });
     await settle();
     expect(api.focusSession).toHaveBeenCalledWith('a');
+  });
+
+  it('AC3/AC4: cards say where they run, and only the card shown in the Nexus terminal is live', async () => {
+    const { send } = await setup();
+    await send(
+      board([
+        row('n', { owned: true, active: true }),
+        row('m', { owned: true }),
+        row('c'),
+        row('g', { gone: true }),
+      ]),
+    );
+    const tag = (id: string) => card(id)?.querySelector('.where-tag')?.textContent ?? null;
+    expect([tag('n'), tag('m'), tag('c'), tag('g')]).toEqual(['Nexus', 'Nexus', 'CLI', null]);
+    const live = [...document.querySelectorAll('.session-card[data-active="true"]')];
+    expect(live.map((el) => (el as HTMLElement).dataset.id)).toEqual(['n']);
+    expect(card('n')?.querySelector('.live-pill')?.textContent).toBe('LIVE');
+    expect(document.querySelectorAll('.live-pill')).toHaveLength(1);
   });
 
   it('opens the terminal from the button, primary while waiting', async () => {

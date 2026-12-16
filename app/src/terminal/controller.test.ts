@@ -117,6 +117,43 @@ describe('QA-009 attach bookkeeping', () => {
   });
 });
 
+describe('AC2 active session reporting', () => {
+  const active = () => {
+    const onActive = vi.fn();
+    return { onActive, ...setup({ onActive }) };
+  };
+
+  it('reports the attached session once shown, and null when hidden or detached', () => {
+    const { c, onActive } = active();
+    c.focus(A);
+    expect(onActive).toHaveBeenLastCalledWith(A);
+    c.hide();
+    expect(onActive).toHaveBeenLastCalledWith(null);
+    c.show({ widen: false });
+    expect(onActive).toHaveBeenLastCalledWith(A);
+    c.detach();
+    expect(onActive).toHaveBeenLastCalledWith(null);
+  });
+
+  it('follows a switch between sessions and clears when the attach exits', () => {
+    const { c, onActive, ptys } = active();
+    c.focus(A);
+    c.focus(B);
+    expect(onActive).toHaveBeenLastCalledWith(B);
+    ptys[1]?.handlers.onExit(0);
+    expect(onActive).toHaveBeenLastCalledWith(null);
+  });
+
+  it('does not repeat an unchanged value', () => {
+    const { c, onActive } = active();
+    c.focus(A);
+    c.focus(A);
+    c.hide();
+    c.hide();
+    expect(onActive.mock.calls.map(([v]) => v)).toEqual([A, null]);
+  });
+});
+
 describe('QA-010 focus', () => {
   it('not in panes → not-found, nothing attached or shown', () => {
     const { c, ptys, ops } = setup();

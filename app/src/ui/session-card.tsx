@@ -95,6 +95,7 @@ export function SessionCard({
     <Card
       data-id={model.id}
       data-tone={model.tone}
+      data-active={model.active}
       role="button"
       tabIndex={0}
       aria-label={`${model.agent}: ${model.title}, ${label}`}
@@ -106,6 +107,7 @@ export function SessionCard({
         'session-card cursor-pointer gap-3 border-border/60 bg-card/60 py-4 outline-none transition-all hover:-translate-y-0.5 hover:border-border focus-visible:ring-2 focus-visible:ring-ring',
         tone.ring,
         closed && 'opacity-60 hover:opacity-90',
+        model.active && 'live-card',
       )}
     >
       <CardHeader className="gap-2 px-4">
@@ -120,6 +122,16 @@ export function SessionCard({
             {model.agent}
           </span>
           <div className="flex items-center gap-1">
+            {model.active && (
+              <span className="live-pill rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300">
+                LIVE
+              </span>
+            )}
+            {model.where && (
+              <span className="where-tag rounded-md border border-border/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {model.where === 'nexus' ? 'Nexus' : 'CLI'}
+              </span>
+            )}
             <UnverifiedBadge model={model} />
             <FamilyBadge model={model} />
             <Tooltip>

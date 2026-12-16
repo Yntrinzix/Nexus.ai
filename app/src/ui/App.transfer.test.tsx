@@ -44,6 +44,7 @@ const row = (id: string, over: Record<string, unknown> = {}): RowView =>
     contextLong: false,
     customTitle: false,
     owned: false,
+    active: false,
     ...over,
   }) as RowView;
 const board = (rows: RowView[]): BoardPush => ({

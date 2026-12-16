@@ -50,6 +50,8 @@ export interface RowView {
   resumedAgo: string;
   /** Running in Nexus's own tmux terminal, not a Terminal.app tab. */
   owned: boolean;
+  /** Owned, and the session the Nexus terminal is showing right now. */
+  active: boolean;
 }
 
 export interface DismissKey {
@@ -79,6 +81,8 @@ export interface BoardSettings {
   liveIds?: ReadonlySet<string>;
   /** Ids Nexus runs in its own tmux sessions. */
   ownedIds?: ReadonlySet<string>;
+  /** Ids whose tmux session is attached and visible in the Nexus terminal. */
+  activeIds?: ReadonlySet<string>;
 }
 
 export interface BoardSnapshot {
@@ -234,6 +238,7 @@ const toRow = (record: SessionRecord, now: number, settings: BoardSettings): Row
     contextLong: contextIsLong(settings.facts?.get(record.sessionId)?.context),
     customTitle: record.customTitle === true,
     owned: settings.ownedIds?.has(record.sessionId) ?? false,
+    active: settings.activeIds?.has(record.sessionId) ?? false,
     tty: record.tty,
     updated: record.updated,
     cwd: record.cwd,

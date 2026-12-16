@@ -77,6 +77,7 @@ describe('rowModel.canTransfer', () => {
       contextLong: false,
       customTitle: false,
       owned: false,
+      active: false,
       ...over,
     }) as RowView;
   const can = (over: Record<string, unknown> = {}) =>
