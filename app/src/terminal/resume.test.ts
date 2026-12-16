@@ -47,6 +47,23 @@ describe('resolveResume', () => {
     expect(resolveResume('cortex', 'abc', folder, fsOf(['/proj'])).ok).toBe(false);
   });
 
+  it('resumes in the fallback folder when the recorded folder no longer exists', () => {
+    const fs = fsOf(['/home/me']);
+    expect(resolveResume('copilot', 'abc-1', '/gone/worktree', fs, '/home/me')).toEqual({
+      ok: true,
+      command: 'copilot',
+      cwd: '/home/me',
+      launch: `copilot --resume='abc-1'`,
+    });
+  });
+
+  it.each(['relative/dir', '', null, 7])(
+    'still refuses folder %j even with a fallback',
+    (folder) => {
+      expect(resolveResume('cortex', 'abc', folder, fsOf(['/home/me']), '/home/me').ok).toBe(false);
+    },
+  );
+
   it.each(['zsh', 'bash', '', 'Cortex', 'cortex; ls', null])('AC9: refuses agent %j', (agent) => {
     expect(resolveResume(agent, 'abc', '/proj', fsOf(['/proj'])).ok).toBe(false);
   });

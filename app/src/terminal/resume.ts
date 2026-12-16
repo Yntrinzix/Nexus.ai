@@ -12,7 +12,8 @@ export type ResumeSpawn =
   | { ok: false; reason: string };
 
 /**
- * The tmux launch for `<agent> --resume <id>` in the record's folder. Never carries the
+ * The tmux launch for `<agent> --resume <id>` in the record's folder, or `fallbackFolder` when
+ * that folder is gone. Never carries the
  * permission-skipping flags: a resumed agent asks for approvals like any other.
  */
 export const resolveResume = (
@@ -20,11 +21,15 @@ export const resolveResume = (
   id: unknown,
   folder: unknown,
   fs: SpawnFs,
+  fallbackFolder?: string,
 ): ResumeSpawn => {
   if (!isAgentCommand(agent)) return { ok: false, reason: 'command not allowed' };
   if (typeof id !== 'string' || id.startsWith('.') || !SESSION_ID.test(id))
     return { ok: false, reason: 'session id not allowed' };
-  const spawn = resolveSpawn(agent, folder, fs);
+  let spawn = resolveSpawn(agent, folder, fs);
+  // The agent finds a session by id, so a deleted folder must not strand it.
+  if (!spawn.ok && spawn.reason === 'folder is not accessible' && fallbackFolder)
+    spawn = resolveSpawn(agent, fallbackFolder, fs);
   if (!spawn.ok) return spawn;
   const launch =
     agent === 'copilot'

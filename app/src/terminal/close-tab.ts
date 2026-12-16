@@ -124,13 +124,19 @@ const isShell = (command: string) => SHELLS.has(command.replace(/^-/, ''));
 export const inspectTab = async (
   tty: string,
   agentPid: number | undefined,
-  deps: { procsOn: (tty: string) => Promise<Proc[]> },
+  deps: { procsOn: (tty: string) => Promise<Proc[]>; ttyOf?: (pid: number) => Promise<string> },
 ): Promise<TabContent> => {
   const name = TTY_PATTERN.exec(tty)?.[1];
   if (!name || agentPid === undefined) return 'unknown';
   let procs: Proc[];
   try {
     procs = await deps.procsOn(name);
+    // A wrapper such as kiro-cli-term runs the shell on a nested pty the tab doesn't list.
+    if (!procs.some((proc) => proc.pid === agentPid) && deps.ttyOf) {
+      const raw = (await deps.ttyOf(agentPid)).trim();
+      const inner = TTY_PATTERN.exec(raw.startsWith('/dev/') ? raw : `/dev/${raw}`)?.[1];
+      if (inner && inner !== name) procs = [...procs, ...(await deps.procsOn(inner))];
+    }
   } catch {
     return 'unknown';
   }
@@ -145,7 +151,17 @@ export const inspectTab = async (
         grew = true;
       }
   }
-  return procs.every((proc) => agentTree.has(proc.pid) || isShell(proc.command))
+  // Whatever launched the agent (login, a wrapper) belongs to the tab too.
+  const launchers = new Set<number>();
+  const byPid = new Map(procs.map((proc) => [proc.pid, proc]));
+  for (let cur = byPid.get(agentPid)?.ppid; cur !== undefined && byPid.has(cur); ) {
+    if (launchers.has(cur)) break;
+    launchers.add(cur);
+    cur = byPid.get(cur)?.ppid;
+  }
+  return procs.every(
+    (proc) => agentTree.has(proc.pid) || launchers.has(proc.pid) || isShell(proc.command),
+  )
     ? 'agent-only'
     : 'other';
 };
@@ -159,3 +175,6 @@ export const defaultProcsOn = async (tty: string): Promise<Proc[]> =>
       ? [{ pid: Number(pid), ppid: Number(ppid), command: command.split('/').pop() ?? command }]
       : [];
   });
+
+export const defaultTtyOf = async (pid: number): Promise<string> =>
+  (await run('ps', ['-p', String(pid), '-o', 'tty='])).trim();
