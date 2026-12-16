@@ -1,4 +1,4 @@
-import { LAUNCH_CODE, shellQuote } from './commands';
+import { LAUNCH_CODE, launchCode, shellQuote } from './commands';
 import { type AgentCommand, resolveSpawn, type SpawnFs } from './spawn-policy';
 
 /**
@@ -98,3 +98,9 @@ export const resolveOwnedLaunch = (
     env: checked,
   };
 };
+
+/** A branch or continue (it has a parent link) gets a fresh code made here, so only its first session claims the title and link. */
+export const withLaunchCode = <T extends { env: Record<string, string> }>(launch: T): T =>
+  'NEXUS_PREVIOUS_SESSION' in launch.env
+    ? { ...launch, env: { ...launch.env, NEXUS_LAUNCH: launchCode() } }
+    : launch;

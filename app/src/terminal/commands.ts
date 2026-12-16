@@ -8,7 +8,7 @@ const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 export const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** Ties the title and parent link to this one launch: agents the session starts inherit them but not the claim. */
-const launchCode = () =>
+export const launchCode = () =>
   Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');

@@ -34,7 +34,7 @@ import { type ApprovedEnvName, buildEnv } from './env';
 import { createInsetApplier } from './inset';
 import { ensureSocketDir, planLaunch } from './launch';
 import { nodePtyFactory } from './node-pty-factory';
-import { type OwnedLaunchRequest, resolveOwnedLaunch } from './owned-launch';
+import { type OwnedLaunchRequest, resolveOwnedLaunch, withLaunchCode } from './owned-launch';
 import { type OwnedSnapshot, refreshOwned } from './owned-refresh';
 import { createPtySession } from './pty-session';
 import { resolveResume, watchEarlyExit } from './resume';
@@ -353,7 +353,7 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       log('terminal.launch-refused', { kind: req.kind, reason: spawn.reason });
       return 'error';
     }
-    return (await startAndShow(tmux, spawn)).status;
+    return (await startAndShow(tmux, withLaunchCode(spawn))).status;
   };
 
   /** A new session of the same agent in a folder, no flags. `unavailable` lets the caller use Terminal.app. */

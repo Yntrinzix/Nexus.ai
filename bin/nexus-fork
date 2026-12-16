@@ -8,6 +8,10 @@
   --here                  open branches in this session's folder, no worktree
   --cwd <dir>             open the new terminal(s) in <dir> (e.g. a worktree) instead; no new worktree
 
+When the Nexus app is running, branch and handover open in its embedded terminal (tmux): the script
+writes a private request under $NEXUS_HOME/requests and the app launches it. Terminal.app is used when
+the app is not running, tmux is unavailable or the app does not answer within 5 s.
+
 Sharing between sessions (notes are capped, delivered once on the receiver's next prompt):
   nexus-fork report "<summary>"          send a summary to the parent this branch came from
   nexus-fork note <who> "<text>"         who: parent | family | linked | a session id, id prefix or title
@@ -25,6 +29,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +44,8 @@ SESSION_ID = family_store.SESSION_ID  # never "." or ".."
 RECALL = "~/.nexus/bin/recall.py"
 WORKTREE = "~/.nexus/bin/nexus-worktree"
 MAX_BRANCHES = 5
+ANSWER_SECONDS = 5.0
+CLAIMED_SECONDS = 35.0  # an app that has taken the request is waited for, never raced with Terminal.app
 OPEN_SCRIPT = """on run argv
   tell application "Terminal"
     do script (item 1 of argv)
@@ -228,6 +235,104 @@ def open_terminal(command):
     if result.returncode == 0:
         return "opened"
     return "denied" if "(-1743)" in result.stderr else "error"
+
+
+def requests_dir():
+    return nexus_home() / "requests"
+
+
+def app_alive():
+    """True when the Nexus app's marker holds a live pid."""
+    try:
+        pid = int((requests_dir() / ".app").read_text().strip())
+        if pid <= 1:
+            return False
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def request_body(kind, agent, parent, number, worktree, cwd):
+    """What the app is asked to open. Ids, enums and a folder only: the app builds every command itself."""
+    body = {"v": 1, "id": os.urandom(8).hex(), "kind": kind, "agent": agent, "parent": parent, "worktree": bool(worktree), "cwd": cwd}
+    if kind == "branch":
+        body["number"] = number
+    return body
+
+
+def private_requests_dir():
+    """The requests folder if it is ours and private, else None."""
+    folder = requests_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    return folder
+
+
+def read_answer(path):
+    """The app's status for a request, or None while there is no trustworthy answer."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return None
+        status = json.loads(path.read_text()).get("status")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return status if isinstance(status, str) else None
+
+
+def submit_request(body, sleep=time.sleep, clock=time.monotonic, poll=0.1):
+    """Ask the app to open this session. "tmux" once opened, "error" if it tried and failed, None to fall back.
+
+    A request the app has already claimed is waited for rather than raced: falling back then would open the
+    session twice.
+    """
+    try:
+        folder = private_requests_dir()
+    except OSError:
+        folder = None
+    if folder is None:
+        return None
+    name = body["id"]
+    request, claimed, result = folder / (name + ".json"), folder / (name + ".claimed"), folder / (name + ".result")
+    tmp = folder / (name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            json.dump(body, handle)
+        os.rename(tmp, request)
+    except OSError:
+        return None
+    started = clock()
+    outcome, taken = None, False
+    try:
+        while True:
+            status = read_answer(result)
+            if status is not None:
+                outcome = "tmux" if status == "opened" else "error" if status == "error" else None
+                break
+            elapsed = clock() - started
+            if elapsed >= ANSWER_SECONDS and not taken:
+                try:
+                    os.unlink(request)  # still ours: the app never saw it, so Terminal.app is safe
+                    break
+                except FileNotFoundError:
+                    taken = True
+            if elapsed >= CLAIMED_SECONDS:
+                outcome = "error"
+                break
+            sleep(poll)
+    finally:
+        for leftover in (tmp, request, claimed, result):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+    return outcome
 
 
 def write_handover(record):
@@ -438,21 +543,40 @@ def main(argv=None):
     if not commands:
         print("nexus-fork: this session's record can't be launched safely (agent, folder or id invalid)", file=sys.stderr)
         return 1
+    sid = str(record.get("sessionId") or "")
+    number = first or (branch_count(sid) + 1)
+    bodies = [request_body("handover", record.get("agent"), sid, None, False, record.get("cwd"))] if action == "handover" else [
+        request_body("branch", record.get("agent"), sid, number + k, not (here or cwd), record.get("cwd")) for k in range(count)]
+    bodies = bodies[:len(commands)]
+    use_app = app_alive()
     if dry:
         print("\n".join(commands))
+        print("path: %s" % ("tmux" if use_app else "terminal"), file=sys.stderr)
+        for body in bodies:
+            print("request: %s" % json.dumps(body, sort_keys=True), file=sys.stderr)
         return 0
     if action == "handover":
         write_handover(record)
     results = []
     for n, command in enumerate(commands):
+        answer = submit_request(bodies[n]) if use_app and n < len(bodies) else None
+        if answer == "tmux":
+            results.append("opened (tmux)")
+            continue
+        if answer == "error":
+            results.append("error (tmux)")
+            continue
         if n:
             time.sleep(0.5)  # lets each new window's login shell start before the next one opens
-        results.append(open_terminal(command))
+        result = open_terminal(command)
+        results.append(result if result == "denied" else "%s (terminal)" % result)
     for result in results:
         print(result)
     if "denied" in results:
         print("nexus-fork: macOS blocked Terminal automation; allow it in System Settings > Privacy & Security > Automation", file=sys.stderr)
-    return 0 if all(r == "opened" for r in results) else 1
+    if "error (tmux)" in results:
+        print("nexus-fork: the app reached tmux but could not start the session; no Terminal window was opened. Check Nexus.", file=sys.stderr)
+    return 0 if all(r.startswith("opened") for r in results) else 1
 
 
 if __name__ == "__main__":

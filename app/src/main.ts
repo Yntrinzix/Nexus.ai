@@ -81,7 +81,9 @@ import { createAdapter } from './terminal/adapter';
 import { closeTerminalTab, defaultProcsOn, inspectTab } from './terminal/close-tab';
 import { resumeCommandIn } from './terminal/commands';
 import { createEmbeddedTerminal } from './terminal/embedded';
+import { startForkWatch } from './terminal/fork-watch';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
+import type { OwnedLaunchRequest } from './terminal/owned-launch';
 import { startOwnedChecked } from './terminal/owned-start';
 import {
   listWorktrees,
@@ -205,6 +207,7 @@ let timers: NodeJS.Timeout[] = [];
 let flushBounds = () => {};
 let stopWatcher = () => {};
 let stopBrief = () => {};
+let stopFork = () => {};
 const briefWatcher = createBriefWatcher({
   aiHome: config.aiHome,
   onUpdate: (push) => win?.webContents.send(CH.brief, push),
@@ -577,6 +580,24 @@ const overlordPromptNow = () =>
     config.sessionsDir,
   );
 
+const startOwnedWith = async (req: OwnedLaunchRequest) => {
+  const result = await startOwnedChecked(req, {
+    ready: () => embedded.ready(),
+    valid: (r) => embedded.validOwned(r, overlordPromptNow()),
+    runWorktree,
+    isDir: (dir) => {
+      try {
+        return statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+    start: (r) => embedded.startWith(r, overlordPromptNow()),
+  });
+  log('start.owned', { kind: req.kind, result });
+  return result;
+};
+
 const handlers = createIpcHandlers({
   record: (id) => records.get(id),
   isGone: (id) => goneIds.has(id),
@@ -712,23 +733,7 @@ const handlers = createIpcHandlers({
       child.stdin?.end(JSON.stringify({ session_id: record.sessionId, cwd: record.cwd }));
     }),
   startOwned: (agent) => embedded.startStarter(agent),
-  startOwnedWith: async (req) => {
-    const result = await startOwnedChecked(req, {
-      ready: () => embedded.ready(),
-      valid: (r) => embedded.validOwned(r, overlordPromptNow()),
-      runWorktree,
-      isDir: (dir) => {
-        try {
-          return statSync(dir).isDirectory();
-        } catch {
-          return false;
-        }
-      },
-      start: (r) => embedded.startWith(r, overlordPromptNow()),
-    });
-    log('start.owned', { kind: req.kind, result });
-    return result;
-  },
+  startOwnedWith,
   embeddedReady: () => embedded.ready(),
   resumeReady: (target) => embedded.resumeReady(target),
   // Only a definitely-dead pid counts as gone; no pid or any other error means it may be alive.
@@ -1087,6 +1092,18 @@ const start = () => {
   stopWatcher = watcher.stop;
   briefWatcher.start();
   stopBrief = briefWatcher.stop;
+  // `nexus-fork` (chat: "branch", "handover") asks the app to open sessions in the embedded terminal.
+  stopFork = startForkWatch({
+    home: config.home,
+    uid: process.getuid?.() ?? -1,
+    record: (id) => {
+      const record = records.get(id);
+      const title = settings.titles[id];
+      return record && { ...record, title: title || record.title };
+    },
+    startOwnedWith,
+    log,
+  });
 
   // Sessions started before the hooks were installed only show up as processes.
   const discovery = createDiscovery();
@@ -1138,6 +1155,7 @@ const shutdown = () => {
   flushBounds();
   stopWatcher();
   stopBrief();
+  stopFork();
   for (const timer of timers) clearInterval(timer);
   timers = [];
   for (const id of [...notifications.keys()]) closeNotification(id, 'shutdown');
