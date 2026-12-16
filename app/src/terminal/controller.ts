@@ -134,6 +134,8 @@ export const createController = (deps: ControllerDeps) => {
 
   const attach = (name: string) => {
     detachCurrent();
+    // A failed spawn leaves nothing attached, so the old session must stop reading as live.
+    reportActive();
     let entry: Attached | null = null;
     const pty = deps.spawnAttach(name, {
       onData: (data) => deps.push(TERM_PUSH.data, data),

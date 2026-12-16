@@ -144,6 +144,22 @@ describe('AC2 active session reporting', () => {
     expect(onActive).toHaveBeenLastCalledWith(null);
   });
 
+  it('clears the old session when a re-attach fails to spawn', () => {
+    let fail = false;
+    const onActive = vi.fn();
+    const base = setup({ onActive });
+    const spawn = base.deps.spawnAttach;
+    base.deps.spawnAttach = (name, handlers) => {
+      if (fail) throw new Error('no pty');
+      return spawn(name, handlers);
+    };
+    const c = createController(base.deps);
+    c.focus(A);
+    fail = true;
+    expect(c.focus(B)).toBe('error');
+    expect(onActive).toHaveBeenLastCalledWith(null);
+  });
+
   it('does not repeat an unchanged value', () => {
     const { c, onActive } = active();
     c.focus(A);
