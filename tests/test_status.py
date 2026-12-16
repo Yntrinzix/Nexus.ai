@@ -195,6 +195,28 @@ class Robustness(unittest.TestCase):
             self.assertNotIn("linkKind", child)
             self.assertNotEqual(child["title"], "Nexus link (branch 3)")
 
+    def test_samepid_a_codeless_launch_is_claimed_once_per_agent_process(self):
+        self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_LINK_KIND="branch", NEXUS_SESSION_TITLE="Linked")
+        for sid in ("first", "after-new"):  # same agent pid: /new keeps the process and its inherited env
+            self.run.fire("copilot", "userPromptSubmitted", {"sessionId": sid, "cwd": "/tmp", "prompt": "go"})
+        self.assertEqual(self.run.record("first")["previousSessionId"], "parent-1")
+        second = self.run.record("after-new")
+        self.assertNotIn("previousSessionId", second)
+        self.assertNotEqual(second["title"], "Linked")
+
+    def test_samepid_a_session_recorded_before_the_fix_blocks_a_later_claim(self):
+        self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "old", "cwd": "/tmp", "prompt": "go"})  # no env: nothing claimed, no marker
+        self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_SESSION_TITLE="Linked")
+        self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "new", "cwd": "/tmp", "prompt": "go"})
+        self.assertNotIn("previousSessionId", self.run.record("new"))
+
+    def test_samepid_other_processes_still_claim(self):
+        with mock.patch.object(status, "pid_has_other_record", return_value=False):
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(status, "CLAIMS", Path(t) / "claims"):
+                self.assertTrue(status.claim_launch("", 111, "a"))
+                self.assertFalse(status.claim_launch("", 111, "b"))
+                self.assertTrue(status.claim_launch("", 222, "c"))
+
     def test_ac1_a_malformed_launch_code_claims_nothing(self):
         self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_LAUNCH="../x")
         self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "m-1", "cwd": "/tmp", "prompt": "go"})

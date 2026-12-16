@@ -414,15 +414,38 @@ def lock_session(lock_path, tries=3):
     return fd
 
 
-def claim_launch(code):
-    """True for the one session that first presents this launch code (or when there is none: older launchers).
+def pid_has_other_record(pid, sid):
+    """True when another session record already belongs to this agent process. Never raises."""
+    if not pid:
+        return False
+    try:
+        for f in SESSIONS.glob("*.json"):
+            try:
+                rec = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("pid") == pid and rec.get("sessionId") != sid:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def claim_launch(code, pid=0, sid=""):
+    """True for the one session that first presents this launch code.
 
     Nexus passes NEXUS_LAUNCH=<code> with the title and parent link. Agents the session starts (e.g. `copilot -p`)
     inherit all of it, so only the first claim may use it; the rest stay ordinary sessions.
+    Older launchers set no code: the first session of an agent process claims, and any later session id in the
+    same process (/new, /resume) is not the launched one.
     """
     if not code:
-        return True
-    if not re.fullmatch(r"[0-9a-f]{10,64}", code):
+        if not pid:
+            return True
+        if pid_has_other_record(pid, sid):
+            return False
+        code = "pid-%d" % pid
+    elif not re.fullmatch(r"[0-9a-f]{10,64}", code):
         return False
     try:
         private_dir(CLAIMS)
@@ -541,7 +564,7 @@ def main(argv):
             if headless_pid(pid):
                 rec["headless"] = True
             parent = os.environ.get("NEXUS_PREVIOUS_SESSION", "")
-            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid and claim_launch(os.environ.get("NEXUS_LAUNCH", "")):  # set by Nexus "Continue"
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", parent) and parent != sid and claim_launch(os.environ.get("NEXUS_LAUNCH", ""), pid, sid):  # set by Nexus "Continue"
                 rec["previousSessionId"] = parent
                 if os.environ.get("NEXUS_LINK_KIND") == "branch":  # a branch, not a continuation
                     rec["linkKind"] = "branch"
