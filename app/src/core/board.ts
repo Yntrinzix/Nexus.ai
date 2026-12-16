@@ -281,7 +281,9 @@ export const derive = (
       .map((record) => record.sessionId),
   );
   settings = { ...settings, liveIds };
-  const visible = records.filter((record) => !isDismissed(record, settings.dismissed));
+  const visible = records.filter(
+    (record) => !record.headless && !isDismissed(record, settings.dismissed),
+  );
   const overlord = records
     .filter((record) => record.role === 'overlord' && liveIds.has(record.sessionId))
     .reduce<SessionRecord | null>(

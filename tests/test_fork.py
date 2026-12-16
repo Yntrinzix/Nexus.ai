@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -65,9 +66,10 @@ class GoldenParity(unittest.TestCase):
     def test_matches_app_output(self):
         for c in GOLDEN:
             with self.subTest(agent=c["agent"], title=c["title"]):
-                self.assertEqual(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"]), c["branch"])
-                self.assertEqual(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"], False), c["branchHere"])
-                self.assertEqual(fork.continue_command(c["agent"], c["cwd"], c["id"], c["title"]), c["continue"])
+                nolaunch = lambda cmd: re.sub(r"NEXUS_LAUNCH=[0-9a-f]{16} ", "", cmd)  # random per launch
+                self.assertEqual(nolaunch(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"])), c["branch"])
+                self.assertEqual(nolaunch(fork.branch_command(c["agent"], c["cwd"], c["id"], c["title"], c["at"], c["name"], False)), c["branchHere"])
+                self.assertEqual(nolaunch(fork.continue_command(c["agent"], c["cwd"], c["id"], c["title"])), c["continue"])
 
     def test_refuses_unsafe_inputs(self):
         self.assertIsNone(fork.branch_command("cortex", "/tmp", "bad id; rm", "", AT, "x"))
@@ -117,6 +119,12 @@ class Plan(unittest.TestCase):
             self.assertEqual(run(["branch"])[0], 0)
         titles = [c.split("NEXUS_SESSION_TITLE='")[1].split("'")[0] for c in sent]
         self.assertEqual(titles, ["Nexus Enhancement (branch %d)" % n for n in (2, 3, 4, 5, 6, 7)])
+
+    def test_ac1_every_launch_carries_its_own_code(self):
+        with Home([record()]):
+            commands = fork.plan("branch", 3, record(), AT) + fork.plan("handover", 1, record(), AT)
+        codes = [re.search(r"NEXUS_LAUNCH=([0-9a-f]{16}) ", c).group(1) for c in commands]
+        self.assertEqual(len(set(codes)), 4)
 
     def test_handover_is_one_continuation(self):
         with Home([record()]):

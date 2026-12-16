@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "hooks" / "status.py"
 FIXTURES = ROOT / "tests" / "fixtures"
-LAUNCH_VARS = {"NEXUS_PREVIOUS_SESSION", "NEXUS_LINK_KIND", "NEXUS_SESSION_TITLE"}
+LAUNCH_VARS = {"NEXUS_PREVIOUS_SESSION", "NEXUS_LINK_KIND", "NEXUS_SESSION_TITLE", "NEXUS_LAUNCH"}
 
 spec = importlib.util.spec_from_file_location("status", SCRIPT)
 status = importlib.util.module_from_spec(spec)
@@ -180,6 +180,37 @@ class Robustness(unittest.TestCase):
         self.run.env.pop("NEXUS_LINK_KIND")
         self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "c-1", "cwd": "/tmp", "prompt": "go"})
         self.assertNotIn("linkKind", self.run.record("c-1"))
+
+    def test_ac1_children_inheriting_the_launch_env_do_not_get_the_title_or_link(self):
+        self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_LINK_KIND="branch",
+                            NEXUS_SESSION_TITLE="Nexus link (branch 3)", NEXUS_LAUNCH="abcdef0123456789")
+        for sid in ("main-1", "child-1", "child-2"):
+            self.run.fire("copilot", "userPromptSubmitted", {"sessionId": sid, "cwd": "/tmp", "prompt": "go"})
+        main = self.run.record("main-1")
+        self.assertEqual((main["title"], main["previousSessionId"], main["linkKind"]),
+                         ("Nexus link (branch 3)", "parent-1", "branch"))
+        for sid in ("child-1", "child-2"):
+            child = self.run.record(sid)
+            self.assertNotIn("previousSessionId", child)
+            self.assertNotIn("linkKind", child)
+            self.assertNotEqual(child["title"], "Nexus link (branch 3)")
+
+    def test_ac1_a_malformed_launch_code_claims_nothing(self):
+        self.run.env.update(NEXUS_PREVIOUS_SESSION="parent-1", NEXUS_LAUNCH="../x")
+        self.run.fire("copilot", "userPromptSubmitted", {"sessionId": "m-1", "cwd": "/tmp", "prompt": "go"})
+        self.assertNotIn("previousSessionId", self.run.record("m-1"))
+
+    def test_ac2_headless_runs_are_recognised_from_the_agent_command_line(self):
+        for args in ("copilot -p hi", "copilot --allow-all -p hi", "copilot --prompt hi", "copilot --prompt=hi"):
+            self.assertTrue(status.is_headless(args), args)
+        for args in ("copilot", "copilot -i hi", "copilot --resume abc", "cortex hello -p-not-a-flag", ""):
+            self.assertFalse(status.is_headless(args), args)
+
+    def test_ac2_headless_records_are_marked(self):
+        with mock.patch.object(status, "agent_args", return_value="copilot -p hi"):
+            self.assertTrue(status.headless_pid(1234))
+        with mock.patch.object(status, "agent_args", return_value="copilot -i hi"):
+            self.assertFalse(status.headless_pid(1234))
 
     def test_bad_or_self_parent_is_ignored(self):
         for parent, sid in (("../x", "c2"), ("c3", "c3")):

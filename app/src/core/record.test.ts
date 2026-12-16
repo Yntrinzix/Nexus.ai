@@ -136,3 +136,13 @@ describe('role (Round 3)', () => {
     },
   );
 });
+
+describe('headless (AC2)', () => {
+  it('AC2: keeps headless: true from the hook', () => {
+    expect(parse(hookRecord({ headless: true }))?.headless).toBe(true);
+  });
+
+  it.each(['true', 1, null, false, []])('AC2: ignores a malformed headless %j', (headless) => {
+    expect(parse(hookRecord({ headless }))).not.toHaveProperty('headless');
+  });
+});
