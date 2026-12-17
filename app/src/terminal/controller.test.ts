@@ -190,6 +190,15 @@ describe('QA-010 focus', () => {
     expect(c.focus(A)).toBe('ok');
     expect(ptys).toHaveLength(1);
   });
+  it('selecting a card while the terminal is already showing moves keyboard focus into it', () => {
+    const { c, ops } = setup({}, 1200);
+    c.focus(A);
+    expect(ops.focusView).toHaveBeenCalledTimes(1);
+    c.focus(B);
+    expect(ops.focusView).toHaveBeenCalledTimes(2);
+    c.focus(B);
+    expect(ops.focusView).toHaveBeenCalledTimes(3);
+  });
   it('a failing spawn reports error and leaves nothing attached', () => {
     const { c } = setup({
       spawnAttach: () => {
