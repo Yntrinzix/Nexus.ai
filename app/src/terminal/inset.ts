@@ -25,7 +25,8 @@ export const createInsetApplier = (ops: InsetOps) => {
         }
         const width = desired;
         if (width === null) break;
-        const key = await ops.insert(`html{width:${width}px;overflow:hidden}`);
+        // Only sideways overflow is clipped: hiding both axes stopped long lists scrolling while the terminal showed.
+        const key = await ops.insert(`html{width:${width}px;overflow-x:hidden;overflow-y:auto}`);
         applied = { key, width };
       }
     } finally {

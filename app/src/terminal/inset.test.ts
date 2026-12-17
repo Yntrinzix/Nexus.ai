@@ -46,8 +46,8 @@ describe('QA-006 inset applier', () => {
     await second;
     expect(h.live.size).toBe(1);
     expect(h.pending.map((p) => p.css)).toEqual([
-      'html{width:600px;overflow:hidden}',
-      'html{width:700px;overflow:hidden}',
+      'html{width:600px;overflow-x:hidden;overflow-y:auto}',
+      'html{width:700px;overflow-x:hidden;overflow-y:auto}',
     ]);
   });
 
