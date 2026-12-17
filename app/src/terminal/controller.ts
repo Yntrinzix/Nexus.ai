@@ -164,7 +164,8 @@ export const createController = (deps: ControllerDeps) => {
       deps.log('terminal.focus-failed', { session: name, error: String(error) });
       return 'error';
     }
-    show({ widen: true });
+    if (visible) deps.win()?.focusView();
+    else show({ widen: true });
     return 'ok';
   };
 
