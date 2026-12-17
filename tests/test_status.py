@@ -157,6 +157,20 @@ class Robustness(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""), stdin)
         self.assertEqual(self.run.files(), [], "nothing written for unusable payloads")
 
+    def test_subagent_events_never_make_a_session_or_touch_the_parent(self):
+        parent = {"sessionId": "parent", "cwd": "/tmp"}
+        self.run.fire("copilot", "sessionStart", parent)
+        self.run.fire("copilot", "userPromptSubmitted", dict(parent, prompt="real work"))
+        before = self.run.record("parent")
+        sub = {"sessionId": "child", "cwd": "/tmp", "agentId": "child", "agentType": "explore", "parentAgentId": "parent"}
+        for event in ["userPromptSubmitted", "postToolUse", "agentStop", "sessionEnd"]:
+            self.run.fire("copilot", event, dict(sub, prompt="Review the last commit"))
+        snake = {"session_id": "child2", "cwd": "/tmp", "agent_id": "child2", "parent_agent_id": "parent"}
+        self.run.fire("copilot", "userPromptSubmitted", dict(snake, prompt="x"))
+        self.assertIsNone(self.run.record("child"))
+        self.assertIsNone(self.run.record("child2"))
+        self.assertEqual(self.run.record("parent"), before)
+
     def test_unknown_event_is_ignored(self):
         r = self.run.fire("cortex", "Setup", {"session_id": "s1", "cwd": "/tmp"})
         self.assertEqual(r.returncode, 0)

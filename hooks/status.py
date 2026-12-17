@@ -517,6 +517,8 @@ def main(argv):
     sid = field(p, "sessionId", "session_id")
     if not sid or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", str(sid)):
         return
+    if field(p, "agentId", "agent_id", "parentAgentId", "parent_agent_id"):
+        return  # a subagent running inside the agent's own process: its work belongs to the parent card
     private_dir(HOME, tighten=not os.environ.get("NEXUS_HOME"))  # never chmod a user-supplied, pre-existing home
     private_dir(SESSIONS)
     path = SESSIONS / ("%s.json" % sid)
