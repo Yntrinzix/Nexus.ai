@@ -61,8 +61,8 @@ const CONTROLS = new RegExp(
 
 /**
  * Strips bracketed-paste markers to a fixpoint (removing one can rebuild another), then every
- * other control character. Newlines, any control char, or a marker that needed a second pass
- * all require main-process confirmation.
+ * other control character. Plain multi-line text goes straight through; removing any control
+ * char, or a marker that needed a second pass, requires main-process confirmation.
  */
 export const classifyPaste = (raw: string): PasteDecision => {
   let text = raw;
@@ -74,7 +74,7 @@ export const classifyPaste = (raw: string): PasteDecision => {
   }
   const clean = text.replace(CONTROLS, '');
   const stripped = clean !== text || passes > 1;
-  const confirm = stripped || /[\r\n]/.test(clean);
+  const confirm = stripped;
   return {
     action: confirm ? 'confirm' : 'allow',
     text: clean,

@@ -341,28 +341,22 @@ describe('QA-009 paste', () => {
     expect(pastes(over.pushed)).toHaveLength(0);
     expect(over.deps.notice).toHaveBeenCalled();
   });
-  it('multi-line needs confirmation with the whole text; cancel pastes nothing', async () => {
-    const { c, deps, pushed } = withClip('echo a\necho b', {
-      confirmPaste: vi.fn(async () => false),
-    });
+  it('a multi-line paste goes straight through without a dialog', async () => {
+    const { c, deps, pushed } = withClip('echo a\necho b');
     c.attach(A);
     await c.paste();
-    expect(deps.confirmPaste).toHaveBeenCalledWith({
-      text: 'echo a\necho b',
-      lines: 2,
-      stripped: false,
-    });
-    expect(pastes(pushed)).toHaveLength(0);
+    expect(deps.confirmPaste).not.toHaveBeenCalled();
+    expect(pastes(pushed)).toEqual(['echo a\necho b']);
   });
-  it('a reviewable-length multi-line paste is shown in full, not truncated', async () => {
-    const text = `${'x'.repeat(CONFIRM_LIMIT - 2)}\nz`;
+  it('a reviewable-length paste with control characters is shown in full, not truncated', async () => {
+    const text = `${'x'.repeat(CONFIRM_LIMIT - 2)}\x07z`;
     const { c, deps } = withClip(text);
     c.attach(A);
     await c.paste();
-    expect(vi.mocked(deps.confirmPaste).mock.calls[0]?.[0].text).toBe(text);
+    expect(vi.mocked(deps.confirmPaste).mock.calls[0]?.[0].text).toBe(text.replace('\x07', ''));
   });
   it('a confirm-needing paste over the review limit is refused', async () => {
-    const { c, deps, pushed } = withClip(`${'x'.repeat(CONFIRM_LIMIT)}\nz`);
+    const { c, deps, pushed } = withClip(`${'x'.repeat(CONFIRM_LIMIT)}\x07z`);
     c.attach(A);
     await c.paste();
     expect(deps.confirmPaste).not.toHaveBeenCalled();
@@ -380,7 +374,7 @@ describe('QA-009 paste', () => {
   });
   it('nothing is pasted when the session detached during the confirmation', async () => {
     let release: (v: boolean) => void = () => undefined;
-    const { c, pushed } = withClip('a\nb', {
+    const { c, pushed } = withClip('a\x07b', {
       confirmPaste: () => new Promise<boolean>((r) => (release = r)),
     });
     c.attach(A);
