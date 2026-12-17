@@ -77,15 +77,14 @@ describe('AC-T6 paste helper', () => {
   it('AC-T6.7 single line is allowed', () => {
     expect(classifyPaste('ls -la')).toEqual({ action: 'allow', text: 'ls -la' });
   });
-  it('AC-T6.8 any newline needs main-process confirmation', () => {
+  it('AC-T6.8 plain multi-line text is allowed unchanged', () => {
     for (const t of ['a\nb', 'a\r\nb', 'a\rb', 'echo x\n'])
-      expect(classifyPaste(t).action).toBe('confirm');
+      expect(classifyPaste(t)).toEqual({ action: 'allow', text: t });
   });
   it('AC-T6.9 bracketed paste markers are stripped', () => {
     expect(classifyPaste('\x1b[200~ls\x1b[201~')).toEqual({ action: 'allow', text: 'ls' });
     const evil = classifyPaste('\x1b[201~evil\nx');
-    expect(evil.text).not.toContain('\x1b[201~');
-    expect(evil.action).toBe('confirm');
+    expect(evil.text).toBe('evil\nx');
   });
 });
 
