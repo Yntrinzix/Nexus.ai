@@ -54,6 +54,8 @@ export interface ControllerDeps {
   log: (event: string, detail?: Record<string, unknown>) => void;
   /** After attach or close: re-read panes so ownership follows the change. */
   refresh: () => void;
+  /** The session shown in the visible terminal, or null; fires only when it changes. */
+  onActive?: (name: string | null) => void;
 }
 
 export type CloseOutcome = 'closed' | 'cancelled' | 'gone';
@@ -69,7 +71,18 @@ export const createController = (deps: ControllerDeps) => {
   /** Set only when show() grew the window; hide() undoes it only if the user hasn't resized since. */
   let widened: { from: number; to: number } | null = null;
 
-  const syncPty = () => attached?.pty.setVisible(visible && deps.win()?.isVisible() === true);
+  let reported: string | null = null;
+  const reportActive = () => {
+    const next = visible && attached ? attached.name : null;
+    if (next === reported) return;
+    reported = next;
+    deps.onActive?.(next);
+  };
+
+  const syncPty = () => {
+    attached?.pty.setVisible(visible && deps.win()?.isVisible() === true);
+    reportActive();
+  };
 
   const relayout = () => {
     const win = deps.win();
@@ -121,6 +134,8 @@ export const createController = (deps: ControllerDeps) => {
 
   const attach = (name: string) => {
     detachCurrent();
+    // A failed spawn leaves nothing attached, so the old session must stop reading as live.
+    reportActive();
     let entry: Attached | null = null;
     const pty = deps.spawnAttach(name, {
       onData: (data) => deps.push(TERM_PUSH.data, data),
@@ -129,6 +144,7 @@ export const createController = (deps: ControllerDeps) => {
         // A replaced or killed older attach must not clear the newer one.
         if (entry === null || attached !== entry) return;
         attached = null;
+        reportActive();
         state({ attached: false, label: `Detached from ${name}.` });
       },
     });
@@ -207,10 +223,14 @@ export const createController = (deps: ControllerDeps) => {
     },
     detach: () => {
       detachCurrent();
+      reportActive();
       state({ attached: false, label: 'Detached. The session is still running.' });
       hide();
     },
-    shutdown: detachCurrent,
+    shutdown: () => {
+      detachCurrent();
+      reportActive();
+    },
     relayout,
     syncPty,
     input: (data: string) => attached?.pty.write(data),

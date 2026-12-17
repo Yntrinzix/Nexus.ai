@@ -159,6 +159,28 @@ describe('relativeAge: time in state', () => {
     expect(relativeAge(r, NOW)).toBe('thinking 12m');
   });
 
+  it('AC1: only the row whose id is in activeIds is active', () => {
+    const settings = {
+      staleMs: 30 * MIN,
+      dismissed: {},
+      goneIds: new Set<string>(),
+      ownedIds: new Set(['a', 'b']),
+      activeIds: new Set(['b']),
+    };
+    const rows = derive(
+      [rec('a', { updated: NOW }), rec('b', { updated: NOW })],
+      NOW,
+      settings,
+    ).rows;
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.active]))).toEqual({ a: false, b: true });
+    const none = derive([rec('a', { updated: NOW })], NOW, {
+      staleMs: 30 * MIN,
+      dismissed: {},
+      goneIds: new Set<string>(),
+    });
+    expect(none.rows[0]?.active).toBe(false);
+  });
+
   it('rows carry the in-state duration only while live waiting or thinking', () => {
     const settings = { staleMs: 30 * MIN, dismissed: {}, goneIds: new Set<string>() };
     const rows = derive(

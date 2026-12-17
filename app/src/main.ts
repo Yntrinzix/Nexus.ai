@@ -126,6 +126,8 @@ let win: BrowserWindow | null = null;
 /** tmux session -> panes and the process tree, refreshed by the embedded terminal. */
 let ownedPanes: OwnedPanes = new Map();
 let processParents: ReadonlyMap<number, number> = new Map();
+/** The tmux session the Nexus terminal is showing, or null when it is hidden or detached. */
+let activeSession: string | null = null;
 const embedded = createEmbeddedTerminal({
   getWindow: () => win,
   log,
@@ -135,6 +137,10 @@ const embedded = createEmbeddedTerminal({
     processParents = parents;
     if (!changed) return;
     log('terminal.panes', { count: panes.size });
+    render();
+  },
+  onActive: (name) => {
+    activeSession = name;
     render();
   },
   // Approved env names come from settings once that UI exists.
@@ -238,6 +244,14 @@ const snapshot = () =>
     lineage: ledger,
     ownedIds: new Set(
       [...records.values()].filter((r) => routeOf(r).kind === 'owned').map((r) => r.sessionId),
+    ),
+    activeIds: new Set(
+      [...records.values()]
+        .filter((r) => {
+          const target = routeOf(r);
+          return target.kind === 'owned' && target.session === activeSession;
+        })
+        .map((r) => r.sessionId),
     ),
   });
 

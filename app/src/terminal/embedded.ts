@@ -65,6 +65,8 @@ export interface EmbeddedDeps {
   log: Log;
   /** Fed after every refresh: nx-session -> panes, plus the process tree, the join keys for discovery. */
   onOwned: (snapshot: OwnedSnapshot) => void;
+  /** The tmux session the visible terminal is showing, or null. */
+  onActive?: (name: string | null) => void;
   /** Names approved in settings on top of the fixed allowlist. */
   approvedEnv: () => ApprovedEnvName[];
 }
@@ -227,6 +229,7 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
     writeClipboard: (text) => clipboard.writeText(text),
     log,
     refresh: () => void refresh(),
+    ...(deps.onActive ? { onActive: deps.onActive } : {}),
   });
 
   const ensureReady = async (): Promise<string | null> => {

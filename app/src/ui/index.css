@@ -132,3 +132,29 @@
     @apply font-sans;
   }
 }
+
+/* The card shown in the Nexus terminal right now: a soft pulsing ring, static when motion is reduced. */
+@keyframes live-ring {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px oklch(0.7 0.17 160 / 70%),
+      0 0 0 0 oklch(0.7 0.17 160 / 35%);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px oklch(0.7 0.17 160 / 90%),
+      0 0 14px 3px oklch(0.7 0.17 160 / 35%);
+  }
+}
+
+.live-card {
+  animation: live-ring 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-card {
+    animation: none;
+    box-shadow: 0 0 0 2px oklch(0.7 0.17 160 / 80%);
+  }
+}

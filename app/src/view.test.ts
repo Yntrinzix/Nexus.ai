@@ -47,6 +47,7 @@ const row = (over: Partial<RowView> = {}): RowView => ({
   contextLong: false,
   customTitle: false,
   owned: false,
+  active: false,
   ...over,
 });
 
@@ -119,6 +120,13 @@ describe('card model', () => {
   it('process-only cards never show an in-state timer', () => {
     expect(rowModel(row({ inState: '5m' }), new Set()).inState).toBe('5m');
     expect(rowModel(row({ inState: '5m', source: 'process' }), new Set()).inState).toBe('');
+  });
+
+  it('AC3: where tags a live card Nexus or CLI, and a closed or ttyless one nothing', () => {
+    expect(rowModel(row({ owned: true }), new Set()).where).toBe('nexus');
+    expect(rowModel(row(), new Set()).where).toBe('cli');
+    expect(rowModel(row({ tty: '' }), new Set()).where).toBeNull();
+    expect(rowModel(row({ gone: true }), new Set()).where).toBeNull();
   });
 
   it('only live cards with a tty can open a terminal', () => {

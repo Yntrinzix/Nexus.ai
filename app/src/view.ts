@@ -60,6 +60,10 @@ export interface RowModel {
   guess: boolean;
   resume: string;
   canFocus: boolean;
+  /** Where the live session runs: Nexus's own terminal or an outside CLI tab; null when closed. */
+  where: 'nexus' | 'cli' | null;
+  /** Shown in the Nexus terminal right now. */
+  active: boolean;
   updated: number;
   inState: string;
   knowledgeAgo: string;
@@ -127,6 +131,8 @@ export const rowModel = (row: RowView, notFoundIds: ReadonlySet<string>): RowMod
     guess: row.guess,
     resume: row.resume,
     canFocus: row.tty !== '' && !row.gone,
+    where: row.gone ? null : row.owned ? 'nexus' : row.tty !== '' ? 'cli' : null,
+    active: row.active && !row.gone,
     updated: row.updated,
     inState: row.source === 'process' ? '' : row.inState,
     knowledgeAgo: row.knowledgeAgo,
