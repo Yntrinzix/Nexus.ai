@@ -7,6 +7,8 @@ export interface TicketFacts {
   id: string;
   state: string;
   next: string;
+  /** `blocked_on:` as written, or '': what the ticket is waiting on. */
+  blockedOn: string;
   /** `updated:` as written (YYYY-MM-DD), or ''. */
   updated: string;
   /** More than STALE_DAYS since `updated`, or no valid date: the same rule `orch` uses. */
@@ -130,6 +132,7 @@ export const parseProgress = (text: string, id: string, now: number): TicketFact
     id: values.id || id,
     state: values.state ?? '',
     next: values.next ?? '',
+    blockedOn: values.blocked_on ?? '',
     updated,
     stale: !Number.isFinite(date) || now - date > STALE_DAYS * DAY_MS,
   };
