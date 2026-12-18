@@ -350,6 +350,14 @@ function TicketLine({ model }: { model: RowModel }) {
           · next: {ticket.next}
         </span>
       )}
+      {ticket.blockedOn && (
+        <span
+          className="ticket-blocked min-w-0 truncate text-amber-300"
+          title={`Blocked on: ${ticket.blockedOn}`}
+        >
+          · blocked on: {ticket.blockedOn}
+        </span>
+      )}
       <span
         className={cn('ticket-updated', ticket.stale && 'text-amber-300')}
         title={

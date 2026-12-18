@@ -97,6 +97,7 @@ describe('createFacts', () => {
         id: 'MCS27-18',
         state: 'in-progress',
         next: 'fix test',
+        blockedOn: '',
         updated: '2026-11-29',
         stale: false,
       },

@@ -294,6 +294,7 @@ describe('renderer', () => {
               id: 'MCS27-18',
               state: 'in-review',
               next: 'deploy',
+              blockedOn: 'PPE access',
               updated: '2026-11-01',
               stale: true,
             },

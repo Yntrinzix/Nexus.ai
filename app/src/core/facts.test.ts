@@ -82,9 +82,19 @@ describe('parseProgress', () => {
       id: 'MCS27-18',
       state: 'in-review',
       next: 'deploy to PPE',
+      blockedOn: '',
       updated: '2026-11-28',
       stale: false,
     });
+  });
+
+  it('AC1: reads blocked_on, empty when absent or blank', () => {
+    const blocked = progress(
+      'state: blocked\nblocked_on: API contract from Dustin\nupdated: 2026-11-28',
+    );
+    expect(parseProgress(blocked, 'X-1', NOW)?.blockedOn).toBe('API contract from Dustin');
+    expect(parseProgress(progress('state: blocked\nblocked_on: '), 'X-1', NOW)?.blockedOn).toBe('');
+    expect(parseProgress(progress('state: todo'), 'X-1', NOW)?.blockedOn).toBe('');
   });
 
   it('flags stale after 14 days, and a missing or bad date as stale', () => {
