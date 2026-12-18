@@ -174,7 +174,7 @@ export const buildTree = (
       label: row?.label || labelOf(ledger, id),
       agent: row?.agent || ledger[id]?.agent || '',
       live: row !== undefined,
-      ...(row?.repo ? { repo: row.repo } : {}),
+      ...(row && workOf(row) ? { repo: workOf(row) } : {}),
       ...(id === pinned?.id ? { overlord: true } : {}),
       ...(row ? {} : { owners: [...(owners.get(id) ?? [])].sort() }),
     };
@@ -255,9 +255,31 @@ export const hideInactive = (graph: TreeGraph, hidden: ReadonlySet<string>): Tre
 };
 
 /**
- * The group each node is drawn in: a live session's repo, and a closed one takes its neighbour's.
+ * The group each node is drawn in: a live session's work (ticket, project or repo), and a closed one takes its neighbour's.
  * Anything left over, or a session with no repo, is in the '' group.
  */
+const TICKET = /\b(MCS(?:BAU)?\d*-\d+)\b/i;
+const PROJECTS = ['nexus', 'qriousgpt', 'zespri', 'sigma', 'cortex'];
+
+/**
+ * What a session is working on: its ticket id, else a known project named in its branch, title or
+ * repo, else its repo unless that is just a hub folder (a dot folder), else nothing.
+ */
+export const workOf = (row: {
+  ticket?: string;
+  branch?: string;
+  label?: string;
+  repo?: string;
+}): string => {
+  const text = [row.ticket, row.branch, row.label, row.repo].filter(Boolean).join(' ');
+  const ticket = TICKET.exec(text);
+  if (ticket) return (ticket[1] as string).toUpperCase();
+  const lower = text.toLowerCase();
+  const project = PROJECTS.find((name) => lower.includes(name));
+  if (project) return project;
+  return row.repo && !row.repo.startsWith('.') ? row.repo : '';
+};
+
 export const groupOf = (graph: TreeGraph): Map<string, string> => {
   const groups = new Map<string, string>();
   for (const node of graph.nodes) if (node.live) groups.set(node.id, node.repo ?? '');

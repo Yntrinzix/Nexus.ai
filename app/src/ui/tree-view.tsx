@@ -508,7 +508,7 @@ export function TreeView({
   const shown = useMemo(() => viewOf(hideInactive(graph, hidden), mode), [graph, hidden, mode]);
   const counts = useMemo(() => inactiveCounts(graph), [graph]);
   const [grouped, setGrouped] = useState(savedGrouped);
-  // Branches view only: boxes by repo, so Zespri and QriousGPT work don't share one tangle.
+  // Branches view only: boxes by ticket or project, so Zespri and QriousGPT work don't share one tangle.
   const groups = useMemo(
     () => (grouped && mode === 'branches' ? groupOf(shown) : undefined),
     [grouped, mode, shown],
@@ -605,7 +605,7 @@ export function TreeView({
           width: box.width,
           height: box.height,
           measured: { width: box.width, height: box.height },
-          data: { label: box.label || 'No repo' },
+          data: { label: box.label || 'Other' },
           zIndex: -1,
           draggable: false,
           connectable: false,
@@ -782,14 +782,14 @@ export function TreeView({
         </EdgeToggle>
         {mode === 'branches' && (
           <EdgeToggle
-            label="Group by repo"
+            label="Group by work"
             pressed={grouped}
             onClick={() => {
               openedAt.current = Date.now();
               setGrouped(!grouped);
               globalThis.localStorage?.setItem(GROUP_KEY, grouped ? 'off' : 'on');
             }}
-            title="Draw a labelled box round each repo's sessions"
+            title="Draw a labelled box round each ticket, project or repo"
           >
             <span className="h-2 w-3 rounded-sm border border-dashed border-current" />
           </EdgeToggle>

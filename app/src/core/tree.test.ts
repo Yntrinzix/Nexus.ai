@@ -9,6 +9,7 @@ import {
   linkGroups,
   parseLinks,
   viewOf,
+  workOf,
 } from './tree';
 
 const row = (id: string, over: Partial<RowView> = {}) =>
@@ -262,5 +263,15 @@ describe('groupOf', () => {
 
   it('AC38b: a session with no repo is in the "" group', () => {
     expect(groupOf(buildTree({}, [row('a')])).get('a')).toBe('');
+  });
+});
+
+describe('workOf', () => {
+  it('AC42: ticket wins, then a known project, then a non-hub repo, else nothing', () => {
+    expect(workOf({ branch: 'feature/mcsbau-117-fix', repo: '.copilot' })).toBe('MCSBAU-117');
+    expect(workOf({ label: 'Working on MCS27-12', repo: '.copilot' })).toBe('MCS27-12');
+    expect(workOf({ label: 'Nexus (branch 2)', repo: '.copilot' })).toBe('nexus');
+    expect(workOf({ label: 'misc', repo: 'billing' })).toBe('billing');
+    expect(workOf({ label: 'misc', repo: '.copilot' })).toBe('');
   });
 });
