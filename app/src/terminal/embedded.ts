@@ -534,6 +534,8 @@ export const createEmbeddedTerminal = (deps: EmbeddedDeps) => {
       usableTmux() !== null &&
       resolveResume(target.agent, target.id, target.cwd, { realpathSync, statSync }, homedir()).ok,
     refresh,
+    /** What the wake-up needs to talk to the same tmux server the terminal uses. */
+    tmuxTools: () => ({ run, tmux: tmuxPath, socket: SOCKET }),
     /** Board card click: attach and show that session. Panes are re-read so a new session is known. */
     focus: async (name: string): Promise<FocusResult> => {
       await refresh();

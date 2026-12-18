@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 
 SESSION_ID = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$")  # never "." or ".."
+THREAD_ID = re.compile(r"^t-[0-9a-f]{6}$")
+THREAD_KINDS = ("thread", "thread-close")
 NOTE_MAX = 1500
 UNREAD_MAX = 20  # per delivery; the rest wait for the next turn, oldest first
 # Shared data is fenced; these markers (and our own header) are stripped from anything shared.
@@ -53,8 +55,10 @@ def clean(text):
     return text[:NOTE_MAX] + ("…" if len(text) > NOTE_MAX else "")
 
 
-def send(to, sender, sender_title, text, kind="note", now=None):
-    """Drop a note in `to`'s inbox; returns its path. Raises ValueError on a bad id or empty text."""
+def send(to, sender, sender_title, text, kind="note", now=None, extra=None):
+    """Drop a note in `to`'s inbox; returns its path. Raises ValueError on a bad id or empty text.
+
+    `extra` carries a thread note's "thread" id and "seq" (see hooks/family_thread.py)."""
     if not SESSION_ID.match(to or "") or not SESSION_ID.match(sender or ""):
         raise ValueError("invalid session id")
     if to == sender:
@@ -64,10 +68,14 @@ def send(to, sender, sender_title, text, kind="note", now=None):
         raise ValueError("empty note")
     at = int((now if now is not None else time.time()) * 1000)
     folder = private_dir(inbox(to))
-    path = folder / ("%013d-%s-%s.json" % (at, sender, secrets.token_hex(3)))
+    order = "%06d" % extra["seq"] if extra and isinstance(extra.get("seq"), int) else secrets.token_hex(3)  # a thread's messages sort by seq
+    path = folder / ("%013d-%s-%s.json" % (at, sender, order))
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"from": sender, "fromTitle": clean(sender_title)[:60], "kind": kind, "text": body, "at": at}, f)
+        note = {"from": sender, "fromTitle": clean(sender_title)[:60], "kind": kind, "text": body, "at": at}
+        if extra:
+            note.update({k: extra[k] for k in ("thread", "seq") if k in extra})
+        json.dump(note, f)
     refresh_note_alerts(to, now)
     return path
 
@@ -82,23 +90,49 @@ def _read(path):
     return note
 
 
+def thread_members(tid):
+    """The two session ids of thread `tid`, open or archived; [] when it doesn't exist."""
+    if not THREAD_ID.match(tid or ""):
+        return []
+    for folder in (home() / "threads", home() / "threads" / "_archive"):
+        members = _json(folder / ("%s.json" % tid), {}).get("members")
+        if isinstance(members, list) and len(members) == 2 and all(isinstance(m, str) for m in members):
+            return members
+    return []
+
+
+def _thread_note_ok(note, sid):
+    """A thread note counts only when its sender and receiver are both members of that thread."""
+    members = thread_members(note.get("thread"))
+    return note.get("from") in members and sid in members and note.get("from") != sid
+
+
 def unread(sid):
-    """Unread notes for `sid`, oldest first (newest UNREAD_MAX at most)."""
+    """Unread notes for `sid`, oldest first (UNREAD_MAX at most)."""
     if not SESSION_ID.match(sid or ""):
         return []
     folder = inbox(sid)
-    paths = sorted(folder.glob("*.json")) if folder.is_dir() else []
     notes = []
-    for path in paths[:UNREAD_MAX]:
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         note = _read(path)
-        if note:
-            notes.append(dict(note, path=str(path)))
+        if not note or (note.get("kind") in THREAD_KINDS and not _thread_note_ok(note, sid)):
+            continue
+        notes.append(dict(note, path=str(path)))
+        if len(notes) == UNREAD_MAX:
+            break
     return notes
 
 
 def note_line(note):
     who = clean(note.get("fromTitle") or "")[:60] or str(note.get("from", ""))[:8]
-    label = "Report from" if note.get("kind") == "report" else "Note from"
+    kind, tid = note.get("kind"), str(note.get("thread", ""))
+    if kind == "thread-close":
+        return "Thread %s closed by %s (%s): %s" % (tid, who, str(note.get("from", ""))[:8], " ".join(clean(note["text"]).split()))
+    if kind == "thread":
+        label = "Thread %s #%s from" % (tid, note.get("seq"))
+        return "%s %s (%s): %s (reply: nexus-fork thread say %s \"<text>\")" % (
+            label, who, str(note.get("from", ""))[:8], " ".join(clean(note["text"]).split()), tid)
+    label = "Report from" if kind == "report" else "Note from"
     return "%s %s (%s): %s" % (label, who, str(note.get("from", ""))[:8], " ".join(clean(note["text"]).split()))
 
 

@@ -105,6 +105,25 @@ Quitting Terminal ends every agent in it, so there's no live tab left to focus. 
     Expected: the row you dismissed is still hidden.
     [ ]
 
+## I. Threads between two sessions (needs two live sessions, X and Y)
+
+26. In X run `nexus-fork thread open "<Y's title>" "ping"`.
+    Expected: it prints `opened with <Y>: t-xxxxxx`; both cards show a `Thread t-xxxxxx with ...` chip.
+    [ ]
+27. In Y send any prompt.
+    Expected: Y's context shows `Thread t-xxxxxx #1 from <X>: ping`, once. Then `nexus-fork thread say t-xxxxxx "pong"` in Y, and a prompt in X shows `#2`.
+    [ ]
+28. Run `nexus-fork thread close t-xxxxxx "agreed to ping"` in X.
+    Expected: the chips disappear, `~/.nexus/threads/_archive/t-xxxxxx.json` exists, and Y's next prompt shows `Thread t-xxxxxx closed by <X>: agreed to ping`.
+    [ ]
+29. Open a thread, send 10 messages, try an 11th.
+    Expected: refused as paused, amber chip on both cards; `thread resume` lets it continue.
+    [ ]
+
+30. Restart Nexus on this build. With a child in a Nexus terminal sitting idle, run `nexus-fork thread open <child> "question"`. Do not touch the child. Within about 10s it types the `[nexus-wake t-...]` line and replies. Expect `wake.sent` in the app log.
+31. Repeat with `--no-wake`: the child must stay idle.
+32. Type half a prompt in the child, then open a thread to it: no nudge until you have been idle 60s.
+
 ## Results (2026-11-30, run by Archangel on Nexus.app, with real Copilot and Cortex tabs)
 
 | Steps | Result | Notes |
