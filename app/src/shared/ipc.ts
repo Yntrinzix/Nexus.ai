@@ -43,6 +43,8 @@ export const CH = {
   listSaved: 'saved:list',
   openSaved: 'saved:open',
   removeSaved: 'saved:remove',
+  setLink: 'link:set',
+  unlinkSession: 'link:unlink',
   close: 'session:close',
   continue: 'session:continue',
   openParent: 'session:open-parent',
@@ -345,7 +347,12 @@ export interface IpcDeps {
   listSaved?: () => SavedSession[];
   /** Writes the whole list; throws when the write fails. */
   storeSaved?: (list: SavedSession[]) => void;
+  /** Runs `nexus-fork pair <args>` and resolves to its exit code (0 done, 3 a session has all its links). */
+  pair?: (args: string[]) => Promise<number>;
 }
+
+/** `full`: one of the two already has the most links a session may hold. */
+export type LinkReply = 'ok' | 'full' | 'invalid' | 'error';
 
 /** Validated IPC handlers. Main adds the sender check; these see only the raw arguments. */
 export const createIpcHandlers = (deps: IpcDeps) => {
@@ -353,6 +360,11 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     if (!deps.routeOf) return record.nexusSession || undefined;
     const target = deps.routeOf(record);
     return target?.kind === 'owned' ? target.session : undefined;
+  };
+  const pairReply = async (args: string[]): Promise<LinkReply> => {
+    if (!deps.pair) return 'error';
+    const code = await deps.pair(args).catch(() => 1);
+    return code === 0 ? 'ok' : code === 3 ? 'full' : 'error';
   };
   /** A live owned session is focused in Nexus; it is never resumed or focused as a Terminal tab. */
   const focusOwned = async (live: SessionRecord | undefined): Promise<ParentReply | undefined> => {
@@ -508,6 +520,12 @@ export const createIpcHandlers = (deps: IpcDeps) => {
         return resumeCommandIn(saved.agent, saved.cwd, saved.id) ? 'error' : 'invalid';
       return reply;
     },
+    /** Archangel drew a line between two cards in the Tree. */
+    setLink: async (a: unknown, b: unknown): Promise<LinkReply> =>
+      isSessionId(a) && isSessionId(b) && a !== b ? pairReply(['link', a, b]) : 'invalid',
+    /** Archangel deleted a card's line: all of its links go. */
+    unlinkSession: async (id: unknown): Promise<LinkReply> =>
+      isSessionId(id) ? pairReply(['unlink', id]) : 'invalid',
     removeSaved: (id: unknown): boolean => {
       const list = deps.listSaved?.() ?? [];
       if (!isSessionId(id) || !list.some((saved) => saved.id === id) || !deps.storeSaved)

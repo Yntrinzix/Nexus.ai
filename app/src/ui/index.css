@@ -186,3 +186,17 @@
     animation: none;
   }
 }
+
+/* Linked view: the dot a new link is dragged from; selected lines show which one Backspace deletes. */
+.tree .link-dot {
+  width: 12px;
+  height: 12px;
+  right: -6px;
+  border: 2px solid #34d399;
+  background: var(--color-card);
+  cursor: crosshair;
+}
+.tree .react-flow__edge.selected .react-flow__edge-path {
+  stroke: #f87171;
+  stroke-width: 3;
+}

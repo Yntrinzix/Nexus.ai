@@ -84,3 +84,11 @@ starts its turn, so nobody types "go". Threads wake by default; `thread open --n
 - AC18: quiet, closed or malformed threads are not talking, and no message text is ever sent to the window.
 - AC19: Branches view: a family line between two talkers animates dashes from sender to receiver (reversed via CSS when the sender is the edge target).
 - AC20: talkers with no line get a temporary line while they talk; Linked view animates both spokes (sender's runs toward the hub). Reduced motion shows a static coloured line.
+
+## Phase 4: draw and delete links in the Tree
+
+- AC21: `nexus-fork pair link <id> <id>` links two sessions both ways without a session record of its own.
+- AC22: `nexus-fork pair unlink <id> [<id>]` drops one link, or all of one session's links; nothing to drop is not an error.
+- AC23: bad ids, self-links and malformed usage exit 2 and change nothing; a session already at 4 links exits 3.
+- AC24-AC26: the app's `setLink` and `unlinkSession` IPC maps exit 0, 3 and others to `ok`, `full` and `error`; bad or equal ids never reach the script.
+- AC27-AC29: Linked view only. Dragging from a card's dot onto another card links them; selecting a card's line and pressing Backspace removes all of that card's links. Hubs, self-drops, talk lines and family lines are ignored.

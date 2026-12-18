@@ -16,6 +16,7 @@ import type {
   ContinueReply,
   DeferReply,
   FocusReply,
+  LinkReply,
   OpenDocReply,
   OpenSavedReply,
   OpenUrlReply,
@@ -155,6 +156,8 @@ const setup = async (startOn: string | null = 'Sessions') => {
     listWorktrees: vi.fn(async (): Promise<WorktreeVerdict[]> => worktrees),
     removeWorktrees: vi.fn(async (_paths: string[]): Promise<RemoveWorktreesReply> => removeReply),
     openSaved: vi.fn(async (_id: string): Promise<OpenSavedReply> => 'opened'),
+    setLink: vi.fn(async (_a: string, _b: string): Promise<LinkReply> => 'ok'),
+    unlinkSession: vi.fn(async (_id: string): Promise<LinkReply> => 'ok'),
     removeSaved: vi.fn(async (id: string) => {
       const before = saved.length;
       saved = saved.filter((entry) => entry.id !== id);

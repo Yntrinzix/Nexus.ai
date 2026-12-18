@@ -10,6 +10,7 @@ import {
   type ContinueReply,
   type DeferReply,
   type FocusReply,
+  type LinkReply,
   type OpenDocReply,
   type OpenSavedReply,
   type OpenUrlReply,
@@ -100,6 +101,10 @@ const api = {
   /** Focuses the saved session's tab, or opens a new terminal resuming it. */
   openSaved: (id: string): Promise<OpenSavedReply> => ipcRenderer.invoke(CH.openSaved, id),
   removeSaved: (id: string): Promise<boolean> => ipcRenderer.invoke(CH.removeSaved, id),
+  /** Links two sessions, as if by `nexus-fork pair link`. */
+  setLink: (a: string, b: string): Promise<LinkReply> => ipcRenderer.invoke(CH.setLink, a, b),
+  /** Drops all of one session's links. */
+  unlinkSession: (id: string): Promise<LinkReply> => ipcRenderer.invoke(CH.unlinkSession, id),
 };
 
 contextBridge.exposeInMainWorld('nexus', api);

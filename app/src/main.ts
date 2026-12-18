@@ -188,6 +188,7 @@ const familyOf = (record: SessionRecord): Family => {
   return { parents: parents.map(member), siblings: siblings.map(member) };
 };
 const HANDOVER_SCRIPT = path.join(homedir(), '.ai', 'harness', 'hooks', 'handover.py');
+const FORK_SCRIPT = path.join(homedir(), '.nexus', 'bin', 'nexus-fork');
 const WORKTREE_SCRIPT = path.join(homedir(), '.nexus', 'bin', 'nexus-worktree');
 const WORKTREE_ROOT = process.env.NEXUS_WORKTREES || path.join(homedir(), 'Projects', 'Worktrees');
 
@@ -917,6 +918,13 @@ const handlers = createIpcHandlers({
   // Read fresh each time, so a save never overwrites edits made while Nexus was open.
   listSaved: () => readSaved(savedFile),
   storeSaved: (list) => writeSaved(savedFile, list),
+  pair: (args) =>
+    new Promise((resolve) => {
+      if (!existsSync(FORK_SCRIPT)) return resolve(1);
+      execFile('python3', [FORK_SCRIPT, 'pair', ...args], { timeout: 10_000 }, (error) =>
+        resolve(error ? (typeof error.code === 'number' ? error.code : 1) : 0),
+      );
+    }),
 });
 
 const trusted = (event: IpcMainInvokeEvent) => {
@@ -1025,6 +1033,12 @@ const registerIpc = () => {
     log('saved.open', { result });
     return result;
   });
+  ipcMain.handle(CH.setLink, (event, a: unknown, b: unknown) =>
+    trusted(event) ? handlers.setLink(a, b) : 'invalid',
+  );
+  ipcMain.handle(CH.unlinkSession, (event, id: unknown) =>
+    trusted(event) ? handlers.unlinkSession(id) : 'invalid',
+  );
   ipcMain.handle(CH.removeSaved, (event, id: unknown) =>
     trusted(event) ? handlers.removeSaved(id) : false,
   );

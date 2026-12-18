@@ -54,6 +54,8 @@ interface NodeData extends Record<string, unknown> {
   handlers: CardHandlers;
   inactive: SessionCardProps['inactive'];
   onOpen: (id: string) => void;
+  /** Linked view: the card offers a dot to drag a new link from. */
+  linking: boolean;
   /** Linked view: the centre of this card's hub, set by the layout. */
   hub?: { x: number; y: number };
 }
@@ -231,6 +233,21 @@ function SpokeEdge({
 
 const edgeTypes = { spoke: SpokeEdge };
 
+/** A line dragged from one card onto another asks to link them; hubs, itself and strangers don't count. */
+export const connectedPair = (
+  connection: { source: string; target: string },
+  cards: ReadonlySet<string>,
+): [string, string] | null =>
+  connection.source !== connection.target &&
+  cards.has(connection.source) &&
+  cards.has(connection.target)
+    ? [connection.source, connection.target]
+    : null;
+
+/** The cards whose spoke lines were deleted; talk and family lines are not links. */
+export const spokeOwners = (deleted: readonly { id: string; source: string }[]) =>
+  deleted.filter((edge) => edge.id.includes('~hub:')).map((edge) => edge.source);
+
 /**
  * The card handle facing a point dx, dy away from the card's centre. Upward lines use `hub-top`,
  * a source handle: `top` only takes family lines coming in, and React Flow drops edges from it.
@@ -322,7 +339,7 @@ function ClosedNode({ node, onOpen }: { node: TreeNode; onOpen: (id: string) => 
 }
 
 function SessionNode({ data }: NodeProps<FlowNode>) {
-  const { node, model, handlers, inactive, onOpen } = data;
+  const { node, model, handlers, inactive, onOpen, linking } = data;
   return (
     <div data-node={node.id} data-live={node.live} className="cursor-default">
       <Handle
@@ -372,6 +389,15 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
         className="!opacity-0"
         isConnectable={false}
       />
+      {linking && (
+        <Handle
+          id="connect"
+          type="source"
+          position={Position.Right}
+          className="link-dot"
+          title="Drag onto another card to link them"
+        />
+      )}
     </div>
   );
 }
@@ -386,6 +412,8 @@ export function TreeView({
   talking = [],
   onToggleInactive,
   onOpen,
+  onLink,
+  onUnlink,
 }: {
   graph: TreeGraph;
   /** The same card models the Sessions tab draws, by session id. */
@@ -397,6 +425,10 @@ export function TreeView({
   talking?: readonly Talking[] | undefined;
   onToggleInactive: (id: string) => void;
   onOpen: (id: string) => void;
+  /** Linked view: a line was dragged from the first card onto the second. */
+  onLink: (a: string, b: string) => void;
+  /** Linked view: this card's line was deleted, so all its links go. */
+  onUnlink: (id: string) => void;
 }) {
   const [mode, setMode] = useState<TreeMode>(savedMode);
   const shown = useMemo(() => viewOf(hideInactive(graph, hidden), mode), [graph, hidden, mode]);
@@ -459,9 +491,12 @@ export function TreeView({
               onToggle: stable.onToggle,
             },
             onOpen: stable.onOpen,
+            linking: mode === 'linked',
           },
           draggable: false,
-          connectable: false,
+          connectable: mode === 'linked',
+          selectable: false,
+          deletable: false,
           // React Flow sets pointer-events: none on nodes that aren't draggable or selectable,
           // which would leave the card's buttons and popovers dead.
           style: { pointerEvents: 'all' },
@@ -593,10 +628,18 @@ export function TreeView({
         fitView
         fitViewOptions={FIT}
         minZoom={0.2}
-        nodesConnectable={false}
+        nodesConnectable={mode === 'linked'}
+        onConnect={(connection) => {
+          const pair = connectedPair(connection, new Set(nodes.map((node) => node.id)));
+          if (pair) onLink(...pair);
+        }}
+        onEdgesDelete={(deleted) => {
+          for (const id of new Set(spokeOwners(deleted))) onUnlink(id);
+        }}
         // Hub lines end on the hub's handle from a card's source handle; loose mode joins them.
         connectionMode={ConnectionMode.Loose}
-        elementsSelectable={false}
+        // Only Linked-view lines are selectable, so Backspace can delete a link.
+        elementsSelectable={mode === 'linked'}
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={20} size={1} />

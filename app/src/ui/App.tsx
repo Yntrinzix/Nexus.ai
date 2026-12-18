@@ -8,6 +8,7 @@ import type {
   BranchReply,
   CloseReply,
   ContinueReply,
+  LinkReply,
   OpenDocReply,
   OpenSavedReply,
   ParentReply,
@@ -111,6 +112,13 @@ const CONTINUE_TOAST: Record<ContinueReply, string> = {
   error: 'Couldn’t open a new terminal',
   invalid: 'This session can’t be continued from Nexus',
   busy: 'Already continuing that session',
+};
+
+const LINK_TOAST: Record<LinkReply, string> = {
+  ok: 'Linked',
+  full: 'One of them already has 4 links; delete one first',
+  invalid: 'Those two can’t be linked',
+  error: 'Couldn’t change the link',
 };
 
 const BRANCH_TOAST: Record<BranchReply, string> = {
@@ -593,6 +601,12 @@ export function App({ api }: { api: NexusApi }) {
               hidden={treeHidden}
               onToggleInactive={toggleTreeShown}
               onOpen={(id) => void openFromTree(id)}
+              onLink={(a, b) => void api.setLink(a, b).then((reply) => show(LINK_TOAST[reply]))}
+              onUnlink={(id) =>
+                void api
+                  .unlinkSession(id)
+                  .then((reply) => show(reply === 'ok' ? 'Unlinked' : LINK_TOAST[reply]))
+              }
             />
           ) : tab === 'saved' ? (
             <SavedList
