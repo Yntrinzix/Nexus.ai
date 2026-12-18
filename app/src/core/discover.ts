@@ -273,11 +273,25 @@ export const mergeRecords = (
 ): SessionRecord[] => {
   const ids = new Set(hooked.map((record) => record.sessionId));
   const procs = new Map(discovered.map((record) => [record.sessionId, record]));
+  // A hook record's pid is the agent's own process, so a process with that pid is the same session
+  // even when the scan guessed another id (or none yet) and the hook record has no tab.
+  const byPid = new Map(
+    discovered.flatMap((record) =>
+      record.pid ? [[`${record.agent}:${record.pid}`, record] as const] : [],
+    ),
+  );
+  const procOf = (record: SessionRecord) =>
+    procs.get(record.sessionId) ??
+    (record.pid && !goneIds.has(record.sessionId)
+      ? byPid.get(`${record.agent}:${record.pid}`)
+      : undefined);
   // A running process for a hooked id proves it's alive, and its tab is where it really runs:
   // a resumed session's hook can record the tab it was launched from instead.
+  const folded = new Set<SessionRecord>();
   const merged = hooked.map((record) => {
-    const proc = procs.get(record.sessionId);
+    const proc = procOf(record);
     if (!proc) return record;
+    folded.add(proc);
     return { ...record, running: true, ...(proc.tty ? { tty: proc.tty } : {}) };
   });
   const ttys = new Set(
@@ -287,6 +301,8 @@ export const mergeRecords = (
   );
   return [
     ...merged,
-    ...discovered.filter((record) => !ids.has(record.sessionId) && !ttys.has(record.tty)),
+    ...discovered.filter(
+      (record) => !folded.has(record) && !ids.has(record.sessionId) && !ttys.has(record.tty),
+    ),
   ];
 };

@@ -298,6 +298,32 @@ describe('mergeRecords', () => {
     expect(mergeRecords(hooked, discovered, new Set(['old']))).toHaveLength(2);
   });
 
+  it('AC21: a process for a hooked pid is that session, even with no tab and a different guessed id', () => {
+    const hooked = [record({ agent: 'cortex', sessionId: ID_B, tty: '', pid: 100 })];
+    const discovered = [
+      record({
+        agent: 'cortex',
+        sessionId: 'proc-cortex-100',
+        tty: '/dev/ttys030',
+        pid: 100,
+        source: 'process',
+      }),
+    ];
+    const merged = mergeRecords(hooked, discovered, new Set());
+    expect(merged.map((r) => r.sessionId)).toEqual([ID_B]);
+    expect(merged[0]).toMatchObject({ running: true, tty: '/dev/ttys030' });
+  });
+
+  it('AC21: the same pid under another agent, or a gone hook record, is not folded in', () => {
+    const discovered = [
+      record({ agent: 'cortex', sessionId: 'proc-cortex-100', pid: 100, tty: '/dev/ttys9' }),
+    ];
+    const other = [record({ agent: 'copilot', sessionId: ID_B, tty: '', pid: 100 })];
+    expect(mergeRecords(other, discovered, new Set())).toHaveLength(2);
+    const gone = [record({ agent: 'cortex', sessionId: ID_B, tty: '', pid: 100 })];
+    expect(mergeRecords(gone, discovered, new Set([ID_B]))).toHaveLength(2);
+  });
+
   it('AC20: a hooked session with a running process is marked running and takes its real tab', () => {
     const hooked = [
       record({ sessionId: ID_B, tty: '/dev/ttys002' }),
