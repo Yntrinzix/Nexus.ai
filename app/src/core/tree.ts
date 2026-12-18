@@ -262,8 +262,8 @@ const TICKET = /\b(MCS(?:BAU)?\d*-\d+)\b/i;
 const PROJECTS = ['nexus', 'qriousgpt', 'zespri', 'sigma', 'cortex'];
 
 /**
- * What a session is working on: its ticket id, else a known project named in its branch, title or
- * repo, else its repo unless that is just a hub folder (a dot folder), else nothing.
+ * What a session is working on: its ticket id, else its repo unless that is just a hub folder (a dot
+ * folder), else a known project named in its branch or title, else nothing.
  */
 export const workOf = (row: {
   ticket?: string;
@@ -274,10 +274,9 @@ export const workOf = (row: {
   const text = [row.ticket, row.branch, row.label, row.repo].filter(Boolean).join(' ');
   const ticket = TICKET.exec(text);
   if (ticket) return (ticket[1] as string).toUpperCase();
+  if (row.repo && !row.repo.startsWith('.')) return row.repo;
   const lower = text.toLowerCase();
-  const project = PROJECTS.find((name) => lower.includes(name));
-  if (project) return project;
-  return row.repo && !row.repo.startsWith('.') ? row.repo : '';
+  return PROJECTS.find((name) => lower.includes(name)) ?? '';
 };
 
 export const groupOf = (graph: TreeGraph): Map<string, string> => {
