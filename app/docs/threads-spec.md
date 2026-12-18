@@ -77,3 +77,10 @@ starts its turn, so nobody types "go". Threads wake by default; `thread open --n
   (Terminal.app tabs) are never woken; they keep the manual path.
 - Known gap: a draft typed more than 60 s ago and left unsent cannot be seen and would get the nudge
   appended. Use `--no-wake` for a thread whose receiver you are working in.
+
+## Phase 3: the Tree shows who is talking
+
+- AC17: an open thread with a message in the last 30s is "talking"; direction is the last sender to the other member.
+- AC18: quiet, closed or malformed threads are not talking, and no message text is ever sent to the window.
+- AC19: Branches view: a family line between two talkers animates dashes from sender to receiver (reversed via CSS when the sender is the edge target).
+- AC20: talkers with no line get a temporary line while they talk; Linked view animates both spokes (sender's runs toward the hub). Reduced motion shows a static coloured line.

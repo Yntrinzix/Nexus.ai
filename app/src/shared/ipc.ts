@@ -14,6 +14,7 @@ import type { DocLinkGroup } from '../core/docs';
 import type { ActionTarget } from '../core/owned';
 import type { SessionRecord } from '../core/record';
 import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
+import type { Talking } from '../core/talking';
 import type { TreeGraph } from '../core/tree';
 import type { FocusResult, Permission } from '../terminal/adapter';
 import type { TabContent } from '../terminal/close-tab';
@@ -89,6 +90,8 @@ export interface BoardPush {
   settings: SettingsView;
   /** The Tree tab: live sessions with their closed family. */
   tree?: TreeGraph;
+  /** Sessions in a thread with a message in the last 30s; the Tree animates their line. */
+  talking?: Talking[];
 }
 
 /**

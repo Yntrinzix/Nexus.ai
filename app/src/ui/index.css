@@ -158,3 +158,31 @@
     box-shadow: 0 0 0 2px oklch(0.7 0.17 160 / 80%);
   }
 }
+
+/* A Tree line between two sessions in a live thread: dashes run from the last sender to the receiver. */
+@keyframes talk-fwd {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+
+@keyframes talk-rev {
+  to {
+    stroke-dashoffset: 22;
+  }
+}
+
+.react-flow__edge.talk-fwd .react-flow__edge-path {
+  animation: talk-fwd 0.9s linear infinite;
+}
+
+.react-flow__edge.talk-rev .react-flow__edge-path {
+  animation: talk-rev 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge.talk-fwd .react-flow__edge-path,
+  .react-flow__edge.talk-rev .react-flow__edge-path {
+    animation: none;
+  }
+}
