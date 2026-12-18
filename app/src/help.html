@@ -203,6 +203,14 @@
             them read (<code class="font-mono text-xs">--peek</code> leaves them unread).
           </li>
           <li>
+            <b>Threads:</b> two sessions can hold a back-and-forth without you carrying messages. One runs
+            <code class="font-mono text-xs">nexus-fork thread open &lt;who&gt;</code>, then either side uses
+            <code class="font-mono text-xs">thread say</code>; each message arrives on the other session's next
+            prompt. Closing needs a resolution (what was decided) and archives the thread; threads left idle for
+            a day or whose sessions are gone close themselves, and archives are deleted after a week. After 10
+            messages a thread pauses (amber chip) until you run <code class="font-mono text-xs">thread resume</code>.
+          </li>
+          <li>
             The new card shows <b>Parent session</b>. Click it to jump to the parent's terminal, or,
             if that has closed, to reopen it with <code class="font-mono text-xs">--resume</code> in a
             new window. Hover it to see earlier sessions in the chain. The old card shows

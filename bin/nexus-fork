@@ -20,6 +20,13 @@ Sharing between sessions (notes are capped, delivered once on the receiver's nex
   nexus-fork family                      show parent, siblings, branches and links
   nexus-fork inbox [--peek]              print unread notes and mark them read (--peek: leave them unread)
 
+Threads: two sessions talk without Archangel carrying messages (docs: app/docs/threads-spec.md):
+  nexus-fork thread open <who> ["<text>"]   open a thread with one session, optionally with a first message
+  nexus-fork thread say <id> "<text>"       send a message; the other side reads it on its next prompt
+  nexus-fork thread close <id> "<resolution>"   end it; the resolution (what was decided) is required
+  nexus-fork thread resume <id>             clear the turn-cap pause (Archangel's call)
+  nexus-fork thread list | show <id> | sweep
+
 The session is found from CORTEX_SESSION_ID, else by walking up from this process to a pid that
 $NEXUS_HOME/sessions knows (Copilot). The prompts and shell commands match app/src/terminal/commands.ts;
 tests/fixtures/fork-golden.json holds both sides to the same output.
@@ -39,6 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 import family_merge  # noqa: E402
 import family_store  # noqa: E402
+import family_thread  # noqa: E402
 
 SESSION_ID = family_store.SESSION_ID  # never "." or ".."
 RECALL = "~/.nexus/bin/recall.py"
@@ -452,6 +460,8 @@ def share(action, args, record):
             for label, ids in rows:
                 print("%-9s %s" % (label + ":", ", ".join(name(i) for i in ids) or "none"))
             return 0
+        elif action == "thread":
+            return thread(args, me, name)
         elif action == "inbox":
             if args not in ([], ["--peek"]):
                 raise ValueError("usage: nexus-fork inbox [--peek]")
@@ -479,6 +489,56 @@ def share(action, args, record):
     return 0
 
 
+def thread(args, me, name):
+    """thread open|say|close|resume|list|show|sweep. Raises ValueError (usage, refusals); returns an exit code."""
+    usage = "usage: nexus-fork thread open <who> [\"<text>\"] | say <id> \"<text>\" | close <id> \"<resolution>\" | resume <id> | list | show <id> | sweep"
+    sub, rest = (args[0], args[1:]) if args else ("", [])
+    if sub == "open" and len(rest) in (1, 2):
+        targets = resolve(rest[0], me)
+        if len(targets) != 1:
+            raise ValueError("a thread needs exactly one session; name one by id, prefix or title")
+        tid = family_thread.open_thread(me, targets[0])["id"]
+        if len(rest) == 2:
+            family_thread.say(tid, me, rest[1])
+        print("opened with %s: %s" % (name(targets[0]), tid))
+    elif sub == "say" and len(rest) == 2:
+        seq = family_thread.say(rest[0], me, rest[1])
+        print("sent #%d on %s" % (seq, rest[0]))
+    elif sub == "close" and len(rest) == 2:
+        family_thread.close(rest[0], me, rest[1])
+        print("closed %s" % rest[0])
+    elif sub == "resume" and len(rest) == 1:
+        family_thread.resume(rest[0], me)
+        print("resumed %s" % rest[0])
+    elif sub == "list" and not rest:
+        rows = family_thread.threads_for(me)
+        for rec in rows:
+            other = next(m for m in rec["members"] if m != me)
+            print("%s with %s, %d messages%s" % (rec["id"], name(other), rec["seq"], ", paused" if rec.get("since", 0) >= family_thread.TURN_CAP else ""))
+        if not rows:
+            print("no open threads")
+    elif sub == "show" and len(rest) == 1:
+        rec = family_thread.load(rest[0])
+        if not rec or me not in rec["members"]:
+            raise ValueError("no thread %s for this session" % rest[0])
+        # What the other session wrote is data, fenced the way the inbox and the hook fence it.
+        print(family_store.HEAD)
+        print(family_store.OPEN)
+        print("- thread %s (%s) with %s" % (rec["id"], rec["state"], name(next(m for m in rec["members"] if m != me))))
+        for entry in rec.get("log", []):
+            print("- #%s %s: %s" % (entry["seq"], name(entry["from"]), " ".join(family_store.clean(entry["text"]).split())))
+        if rec.get("resolution"):
+            print("- resolution: %s" % family_store.clean(rec["resolution"]))
+        print(family_store.CLOSE)
+        print(family_store.TAIL)
+    elif sub == "sweep" and not rest:
+        done = family_thread.sweep()
+        print("closed %d, reaped %d" % (len(done["closed"]), len(done["reaped"])))
+    else:
+        raise ValueError(usage)
+    return 0
+
+
 def deliver(targets, me, my_title, text, kind, name):
     """Send to each target; one failing never hides the others. Returns those that got it."""
     sent = []
@@ -491,7 +551,7 @@ def deliver(targets, me, my_title, text, kind, name):
     return sent
 
 
-SHARE = ("report", "note", "link", "unlink", "family", "inbox")
+SHARE = ("report", "note", "link", "unlink", "family", "inbox", "thread")
 
 
 def main(argv=None):

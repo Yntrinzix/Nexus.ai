@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE))
 
 import family_store  # noqa: E402
 
-PROVIDERS = ("merge", "collide", "link")  # hooks/family_<name>.py; a file that isn't listed never runs
+PROVIDERS = ("merge", "collide", "link", "thread")  # hooks/family_<name>.py; a file that isn't listed never runs
 CONTEXT_MAX = 4000
 DEADLINE_S = 3
 EVENTS = {"userpromptsubmit": "prompt", "userpromptsubmitted": "prompt", "pretooluse": "tool"}
