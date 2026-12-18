@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -52,6 +52,7 @@ import { applyResumed, expiredDead } from './core/resumed';
 import { type SavedSession, upsertSaved } from './core/saved';
 import { readSaved, writeSaved } from './core/saved-file';
 import { NotifyScheduler } from './core/scheduler';
+import { talkingOf } from './core/talking';
 import { buildTree, type Links, parseLinks } from './core/tree';
 import { createDiscovery } from './discovery';
 import { createDocs, type Family, type FamilyMember } from './docs';
@@ -216,6 +217,7 @@ let stopWatcher = () => {};
 let stopBrief = () => {};
 let stopFork = () => {};
 let stopWake = () => {};
+let stopTalk = () => {};
 const briefWatcher = createBriefWatcher({
   aiHome: config.aiHome,
   onUpdate: (push) => win?.webContents.send(CH.brief, push),
@@ -368,6 +370,7 @@ const render = () => {
     permission: adapter.permission,
     settings: settingsView(),
     tree: buildTree(ledger, rows, overlord, currentLinks()),
+    talking: currentTalking(),
   };
   win?.webContents.send(CH.sessions, push);
 };
@@ -460,6 +463,25 @@ const observe = (initial: boolean) => {
     { initial },
   );
   for (const id of scheduler.closeIds()) closeNotification(id, 'left-needs-you');
+};
+
+/** Open threads with a message in the last 30s; unreadable thread files count as quiet. */
+const currentTalking = () => {
+  const dir = path.join(config.home, 'threads');
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((n) => /^t-[0-9a-f]{6}\.json$/.test(n));
+  } catch {
+    return [];
+  }
+  const parsed = names.flatMap((n): unknown[] => {
+    try {
+      return [JSON.parse(readFileSync(path.join(dir, n), 'utf8'))];
+    } catch {
+      return [];
+    }
+  });
+  return talkingOf(parsed, Date.now());
 };
 
 const linksFile = () => path.join(config.home, 'links.json');
@@ -1121,6 +1143,15 @@ const start = () => {
     startOwnedWith,
     log,
   });
+  // Redraw when the set of talking pairs changes, including when a conversation goes quiet.
+  let talkKey = '[]';
+  const talkTimer = setInterval(() => {
+    const key = JSON.stringify(currentTalking().map((t) => [t.from, t.to]));
+    if (key === talkKey) return;
+    talkKey = key;
+    render();
+  }, 2000);
+  stopTalk = () => clearInterval(talkTimer);
   // A thread message waiting for an idle Nexus terminal starts that agent's turn (hooks/family_thread.py).
   stopWake = createWakeWatch({
     ...embedded.tmuxTools(),
@@ -1193,6 +1224,7 @@ const shutdown = () => {
   stopBrief();
   stopFork();
   stopWake();
+  stopTalk();
   for (const timer of timers) clearInterval(timer);
   timers = [];
   for (const id of [...notifications.keys()]) closeNotification(id, 'shutdown');

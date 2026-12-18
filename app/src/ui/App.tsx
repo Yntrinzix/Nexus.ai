@@ -574,6 +574,7 @@ export function App({ api }: { api: NexusApi }) {
           {tab === 'map' ? (
             <TreeView
               graph={treeGraph}
+              talking={state.latest?.talking}
               models={treeModels}
               handlers={{
                 onFocus: (id) => void focus(id),

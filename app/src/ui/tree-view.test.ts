@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { TreeGraph } from '../core/tree';
-import { borderDistance, handleToward, hubsOf, layoutTree, spokeEnd } from './tree-view';
+import {
+  borderDistance,
+  handleToward,
+  hubsOf,
+  layoutTree,
+  spokeEnd,
+  withTalking,
+} from './tree-view';
 
 const flow = (id: string) =>
   ({
@@ -165,5 +172,30 @@ describe('layoutTree', () => {
     expect(handleToward(300, -10)).toBe('right');
     expect(handleToward(10, -300)).toBe('hub-top');
     expect(handleToward(-10, 300)).toBe('bottom');
+  });
+});
+
+describe('withTalking', () => {
+  const nodes = new Map([
+    ['p', 1],
+    ['c', 1],
+    ['z', 1],
+  ]);
+  const family = [{ id: 'p>c', source: 'p', target: 'c' }];
+  const style = { stroke: 'x' };
+
+  it('AC19: a family line between talkers moves, in the sender direction', () => {
+    const [edge] = withTalking(family, [{ from: 'c', to: 'p', at: 1 }], nodes, style);
+    expect(edge).toMatchObject({ id: 'p>c', className: 'talk-rev', style });
+  });
+
+  it('AC20: talkers with no line get a temporary one from sender to receiver', () => {
+    const out = withTalking(family, [{ from: 'z', to: 'p', at: 1 }], nodes, style);
+    expect(out).toHaveLength(2);
+    expect(out[1]).toMatchObject({ source: 'z', target: 'p', className: 'talk-fwd' });
+  });
+
+  it('AC20: a talker not on show adds nothing', () => {
+    expect(withTalking(family, [{ from: 'gone', to: 'p', at: 1 }], nodes, style)).toEqual(family);
   });
 });

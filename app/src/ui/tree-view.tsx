@@ -16,6 +16,7 @@ import {
 } from '@xyflow/react';
 import { RotateCcw } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { flowClass, type Talking } from '../core/talking';
 import {
   hideInactive,
   inactiveCounts,
@@ -41,6 +42,7 @@ const GUESS = { live: { width: CARD_W, height: 260 }, closed: { width: 232, heig
 /** Violet branch, amber handover, green link (the "done" green): same hues as the board's tones. */
 export const EDGE_COLOUR = { branch: '#a78bfa', continue: '#f59e0b', link: '#34d399' } as const;
 const DASH = '6 5';
+const TALK_COLOUR = '#38bdf8';
 const FIT = { padding: 0.12, maxZoom: 1 };
 const REFIT_MS = 1500;
 
@@ -238,6 +240,42 @@ export const handleToward = (dx: number, dy: number) =>
 
 const HUB = 14;
 
+/**
+ * Branches view: a family line between two talking sessions moves; talking sessions with no line
+ * between them get a temporary one, drawn only while they talk.
+ */
+export const withTalking = (
+  edges: readonly Edge[],
+  talking: readonly Talking[],
+  nodes: ReadonlyMap<string, unknown>,
+  style: Record<string, string | number>,
+): Edge[] => {
+  const out = [...edges];
+  for (const t of talking) {
+    if (!nodes.has(t.from) || !nodes.has(t.to)) continue;
+    const i = out.findIndex(
+      (e) =>
+        (e.source === t.from && e.target === t.to) || (e.source === t.to && e.target === t.from),
+    );
+    const found = out[i];
+    if (found) {
+      out[i] = { ...found, style, className: flowClass(found.source, t.from), zIndex: 10 };
+    } else {
+      out.push({
+        id: `talk:${t.from}~${t.to}`,
+        source: t.from,
+        sourceHandle: 'bottom',
+        target: t.to,
+        type: 'smoothstep',
+        style,
+        className: 'talk-fwd',
+        zIndex: 10,
+      });
+    }
+  }
+  return out;
+};
+
 function HubNode() {
   return (
     <div
@@ -345,6 +383,7 @@ export function TreeView({
   models,
   handlers,
   hidden,
+  talking = [],
   onToggleInactive,
   onOpen,
 }: {
@@ -354,6 +393,8 @@ export function TreeView({
   handlers: CardHandlers;
   /** Live sessions whose closed family is hidden. */
   hidden: ReadonlySet<string>;
+  /** Pairs in a live thread: their line moves, from the last sender to the receiver. */
+  talking?: readonly Talking[] | undefined;
   onToggleInactive: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
@@ -483,7 +524,13 @@ export function TreeView({
     ...(dashed ? { strokeDasharray: DASH } : {}),
   });
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const edges: Edge[] =
+  const talkStyle = { stroke: TALK_COLOUR, strokeWidth: 2.5, strokeDasharray: DASH };
+  const talkOf = new Map<string, 'sent' | 'got'>();
+  for (const t of talking) {
+    if (byId.has(t.from)) talkOf.set(t.from, 'sent');
+    if (byId.has(t.to)) talkOf.set(t.to, 'got');
+  }
+  const baseEdges: Edge[] =
     mode === 'linked'
       ? hubs.flatMap((hub) =>
           hub.members.flatMap((id) => {
@@ -503,7 +550,11 @@ export function TreeView({
                 target: hub.id,
                 targetHandle: 'hub',
                 type: 'spoke',
-                style: style('link', true),
+                style: talkOf.has(id) ? talkStyle : style('link', true),
+                // Spokes are drawn hub to card, so the sender's own runs back toward the hub.
+                ...(talkOf.has(id)
+                  ? { className: talkOf.get(id) === 'sent' ? 'talk-rev' : 'talk-fwd' }
+                  : {}),
                 data: {
                   kind: 'link',
                   bridged: false,
@@ -523,6 +574,7 @@ export function TreeView({
           style: style(edge.kind, edge.bridged ?? false),
           data: { kind: edge.kind, bridged: edge.bridged ?? false },
         }));
+  const edges = mode === 'linked' ? baseEdges : withTalking(baseEdges, talking, byId, talkStyle);
 
   return (
     <div className="tree relative h-[calc(100vh-12rem)] min-h-80 rounded-xl border border-border/60 [--xy-background-color:transparent] [color-scheme:dark]">
