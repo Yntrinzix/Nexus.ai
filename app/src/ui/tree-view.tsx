@@ -18,6 +18,7 @@ import { RotateCcw } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { flowClass, type Talking } from '../core/talking';
 import {
+  groupOf,
   hideInactive,
   inactiveCounts,
   linkGroups,
@@ -33,6 +34,8 @@ import { SessionCard, type SessionCardProps } from './session-card';
 export const TREE_EMPTY_TEXT = 'No sessions to draw yet';
 const MODE_KEY = 'nexus.tree.mode';
 
+const GROUP_KEY = 'nexus.tree.group';
+const savedGrouped = () => globalThis.localStorage?.getItem(GROUP_KEY) !== 'off';
 const savedMode = (): TreeMode =>
   globalThis.localStorage?.getItem(MODE_KEY) === 'linked' ? 'linked' : 'branches';
 
@@ -82,6 +85,60 @@ const layoutBranches = (nodes: readonly FlowNode[], graph: TreeGraph): FlowNode[
     const { x, y } = g.node(node.id);
     const { width, height } = sizeOf(node);
     return { ...node, position: { x: x - width / 2, y: y - height / 2 } };
+  });
+};
+
+const GROUP_PAD = 16;
+const GROUP_HEADER = 36;
+
+const bandsOf = (nodes: readonly FlowNode[], groups: ReadonlyMap<string, string>) => {
+  const bands = new Map<string, FlowNode[]>();
+  for (const node of nodes) {
+    const key = groups.get(node.id) ?? '';
+    bands.set(key, [...(bands.get(key) ?? []), node]);
+  }
+  return bands;
+};
+
+/** Each group laid out on its own and set side by side, leaving room for its box and label. */
+const layoutGrouped = (
+  nodes: readonly FlowNode[],
+  graph: TreeGraph,
+  bands: ReadonlyMap<string, FlowNode[]>,
+  groups: ReadonlyMap<string, string>,
+): FlowNode[] => {
+  const placed = new Map<string, FlowNode>();
+  let left = GROUP_PAD;
+  for (const [key, members] of bands) {
+    const edges = graph.edges.filter(
+      (edge) => groups.get(edge.source) === key && groups.get(edge.target) === key,
+    );
+    const laid = layoutBranches(members, { nodes: graph.nodes, edges });
+    const minX = Math.min(...laid.map((n) => n.position.x));
+    const minY = Math.min(...laid.map((n) => n.position.y));
+    for (const node of laid)
+      placed.set(node.id, {
+        ...node,
+        position: {
+          x: node.position.x - minX + left,
+          y: node.position.y - minY + GROUP_PAD + GROUP_HEADER,
+        },
+      });
+    left += Math.max(...laid.map((n) => n.position.x - minX + sizeOf(n).width)) + GAP * 3;
+  }
+  return nodes.map((node) => placed.get(node.id) ?? node);
+};
+
+/** One labelled box round each group's cards; none unless two or more groups are on show. */
+export const groupBoxes = (nodes: readonly FlowNode[], groups: ReadonlyMap<string, string>) => {
+  const bands = bandsOf(nodes, groups);
+  if (bands.size < 2) return [];
+  return [...bands].map(([label, members]) => {
+    const x = Math.min(...members.map((n) => n.position.x)) - GROUP_PAD;
+    const y = Math.min(...members.map((n) => n.position.y)) - GROUP_PAD - GROUP_HEADER;
+    const right = Math.max(...members.map((n) => n.position.x + sizeOf(n).width)) + GROUP_PAD;
+    const bottom = Math.max(...members.map((n) => n.position.y + sizeOf(n).height)) + GROUP_PAD;
+    return { label, x, y, width: right - x, height: bottom - y };
   });
 };
 
@@ -189,7 +246,14 @@ export const layoutTree = (
   nodes: readonly FlowNode[],
   graph: TreeGraph,
   mode: TreeMode = 'branches',
-): FlowNode[] => (mode === 'linked' ? layoutLinked(nodes, graph) : layoutBranches(nodes, graph));
+  groups?: ReadonlyMap<string, string>,
+): FlowNode[] => {
+  if (mode === 'linked') return layoutLinked(nodes, graph);
+  const bands = groups ? bandsOf(nodes, groups) : undefined;
+  return groups && bands && bands.size > 1
+    ? layoutGrouped(nodes, graph, bands, groups)
+    : layoutBranches(nodes, graph);
+};
 
 /** The hub of each linked set with two or more cards on show, where the layout put it. */
 export const hubsOf = (nodes: readonly FlowNode[], groups: readonly string[][]) => {
@@ -402,7 +466,17 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
   );
 }
 
-const nodeTypes = { session: SessionNode, hub: HubNode };
+function GroupNode({ data }: NodeProps<Node<{ label: string }>>) {
+  return (
+    <div className="group-box pointer-events-none h-full w-full rounded-2xl border border-dashed border-border bg-card/20">
+      <span className="absolute top-2 left-4 text-xs font-medium tracking-wide text-muted-foreground">
+        {data.label}
+      </span>
+    </div>
+  );
+}
+
+const nodeTypes = { session: SessionNode, hub: HubNode, group: GroupNode };
 
 export function TreeView({
   graph,
@@ -433,6 +507,12 @@ export function TreeView({
   const [mode, setMode] = useState<TreeMode>(savedMode);
   const shown = useMemo(() => viewOf(hideInactive(graph, hidden), mode), [graph, hidden, mode]);
   const counts = useMemo(() => inactiveCounts(graph), [graph]);
+  const [grouped, setGrouped] = useState(savedGrouped);
+  // Branches view only: boxes by repo, so Zespri and QriousGPT work don't share one tangle.
+  const groups = useMemo(
+    () => (grouped && mode === 'branches' ? groupOf(shown) : undefined),
+    [grouped, mode, shown],
+  );
   // fitView runs before cards report their real size; refit as sizes land, but only just after
   // a view opens, so a later push never pulls the canvas away from where Archangel panned it.
   const flow = useRef<ReactFlowInstance<FlowNode> | null>(null);
@@ -502,17 +582,39 @@ export function TreeView({
           style: { pointerEvents: 'all' },
         };
       });
-      return layoutTree(next, shown, mode);
+      return layoutTree(next, shown, mode, groups);
     });
-  }, [shown, models, hidden, counts, stable, mode]);
+  }, [shown, models, hidden, counts, stable, mode, groups]);
 
   const onNodesChange = (changes: NodeChangeset<FlowNode>) =>
     setNodes((current) => {
       const next = changes.applyTo(current);
       if (!changes.toArray().some((change) => change.type === 'dimensions')) return next;
       refit();
-      return layoutTree(next, shown, mode);
+      return layoutTree(next, shown, mode, groups);
     });
+
+  const boxes = useMemo(() => (groups ? groupBoxes(nodes, groups) : []), [nodes, groups]);
+  const boxNodes = useMemo(
+    () =>
+      boxes.map(
+        (box): Node => ({
+          id: `group:${box.label}`,
+          type: 'group',
+          position: { x: box.x, y: box.y },
+          width: box.width,
+          height: box.height,
+          measured: { width: box.width, height: box.height },
+          data: { label: box.label || 'No repo' },
+          zIndex: -1,
+          draggable: false,
+          connectable: false,
+          selectable: false,
+          deletable: false,
+        }),
+      ),
+    [boxes],
+  );
 
   const hubs = useMemo(
     () => (mode === 'linked' ? hubsOf(nodes, linkGroups(shown)) : []),
@@ -617,7 +719,11 @@ export function TreeView({
         // Each view has its own layout, so a switch remounts and fits it afresh.
         key={mode}
         // Hubs ride along as nodes; onNodesChange only ever applies to the session cards.
-        nodes={[...nodes, ...(hubNodes as unknown as FlowNode[])]}
+        nodes={[
+          ...(boxNodes as unknown as FlowNode[]),
+          ...nodes,
+          ...(hubNodes as unknown as FlowNode[]),
+        ]}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
@@ -674,6 +780,20 @@ export function TreeView({
             style={{ borderColor: EDGE_COLOUR.link }}
           />
         </EdgeToggle>
+        {mode === 'branches' && (
+          <EdgeToggle
+            label="Group by repo"
+            pressed={grouped}
+            onClick={() => {
+              openedAt.current = Date.now();
+              setGrouped(!grouped);
+              globalThis.localStorage?.setItem(GROUP_KEY, grouped ? 'off' : 'on');
+            }}
+            title="Draw a labelled box round each repo's sessions"
+          >
+            <span className="h-2 w-3 rounded-sm border border-dashed border-current" />
+          </EdgeToggle>
+        )}
       </div>
     </div>
   );

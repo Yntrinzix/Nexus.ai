@@ -3,6 +3,7 @@ import type { TreeGraph } from '../core/tree';
 import {
   borderDistance,
   connectedPair,
+  groupBoxes,
   handleToward,
   hubsOf,
   layoutTree,
@@ -222,5 +223,51 @@ describe('drawing and deleting links', () => {
       { id: 'b-c', source: 'b', target: 'c' },
     ];
     expect(spokeOwners(edges)).toEqual(['a']);
+  });
+});
+
+describe('grouping by repo', () => {
+  const ids = ['a', 'b', 'c', 'd'];
+  const graph = graphOf(ids, [{ id: 'a>b', source: 'a', target: 'b', kind: 'branch' as const }]);
+  const nodes = ids.map(flow);
+  const groups = new Map([
+    ['a', 'ui'],
+    ['b', 'ui'],
+    ['c', 'api'],
+    ['d', 'api'],
+  ]);
+  const range = (placed: ReturnType<typeof layoutTree>, of: string[]) => {
+    const picked = placed.filter((n) => of.includes(n.id));
+    return [
+      Math.min(...picked.map((n) => n.position.x)),
+      Math.max(...picked.map((n) => n.position.x + W)),
+    ] as const;
+  };
+
+  it('AC39: each group gets its own column band, so bands never overlap', () => {
+    const placed = layoutTree(nodes, graph, 'branches', groups);
+    const [uiLeft, uiRight] = range(placed, ['a', 'b']);
+    const [apiLeft, apiRight] = range(placed, ['c', 'd']);
+    expect(uiRight <= apiLeft || apiRight <= uiLeft).toBe(true);
+  });
+
+  it('AC40: one box per group, enclosing every member, labelled with the group', () => {
+    const placed = layoutTree(nodes, graph, 'branches', groups);
+    const boxes = groupBoxes(placed, groups);
+    expect(boxes.map((b) => b.label).sort()).toEqual(['api', 'ui']);
+    for (const box of boxes)
+      for (const n of placed.filter((p) => groups.get(p.id) === box.label)) {
+        expect(n.position.x).toBeGreaterThanOrEqual(box.x);
+        expect(n.position.x + W).toBeLessThanOrEqual(box.x + box.width);
+        expect(n.position.y).toBeGreaterThanOrEqual(box.y);
+      }
+  });
+
+  it('AC41: a single group, or none, lays out exactly as before and draws no box', () => {
+    const plain = layoutTree(nodes, graph, 'branches');
+    const one = new Map(ids.map((id) => [id, 'ui']));
+    expect(layoutTree(nodes, graph, 'branches', one)).toEqual(plain);
+    expect(groupBoxes(plain, one)).toEqual([]);
+    expect(groupBoxes(plain, new Map())).toEqual([]);
   });
 });

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { RowView } from './board';
 import type { Ledger, LineageEntry } from './lineage';
-import { buildTree, hideInactive, inactiveCounts, linkGroups, parseLinks, viewOf } from './tree';
+import {
+  buildTree,
+  groupOf,
+  hideInactive,
+  inactiveCounts,
+  linkGroups,
+  parseLinks,
+  viewOf,
+} from './tree';
 
 const row = (id: string, over: Partial<RowView> = {}) =>
   ({ id, agent: 'cortex', label: `live-${id}`, gone: false, parent: null, ...over }) as RowView;
@@ -237,5 +245,22 @@ describe('link edges', () => {
   it('parseLinks keeps only string lists', () => {
     expect(parseLinks('{"a":["b",1],"c":"d"}')).toEqual({ a: ['b'] });
     expect(parseLinks('[]')).toEqual({});
+  });
+});
+
+describe('groupOf', () => {
+  it('AC38: live sessions group by repo; a closed one joins its neighbour; strays get ""', () => {
+    const graph = buildTree({ p: entry(), c: entry('p'), lone: entry() }, [
+      row('c', { repo: 'zespri-ui' }),
+      row('x', { repo: 'nexus' }),
+    ]);
+    const groups = groupOf(graph);
+    expect(groups.get('c')).toBe('zespri-ui');
+    expect(groups.get('p')).toBe('zespri-ui');
+    expect(groups.get('x')).toBe('nexus');
+  });
+
+  it('AC38b: a session with no repo is in the "" group', () => {
+    expect(groupOf(buildTree({}, [row('a')])).get('a')).toBe('');
   });
 });
