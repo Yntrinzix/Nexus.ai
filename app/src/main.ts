@@ -85,6 +85,7 @@ import { startForkWatch } from './terminal/fork-watch';
 import { openTerminalWindow, overlordCommand, overlordPrompt } from './terminal/open-window';
 import type { OwnedLaunchRequest } from './terminal/owned-launch';
 import { startOwnedChecked } from './terminal/owned-start';
+import { createWakeWatch, nodeWakeStore } from './terminal/wake-watch';
 import {
   listWorktrees,
   offerCleanup,
@@ -214,6 +215,7 @@ let flushBounds = () => {};
 let stopWatcher = () => {};
 let stopBrief = () => {};
 let stopFork = () => {};
+let stopWake = () => {};
 const briefWatcher = createBriefWatcher({
   aiHome: config.aiHome,
   onUpdate: (push) => win?.webContents.send(CH.brief, push),
@@ -1119,6 +1121,25 @@ const start = () => {
     startOwnedWith,
     log,
   });
+  // A thread message waiting for an idle Nexus terminal starts that agent's turn (hooks/family_thread.py).
+  stopWake = createWakeWatch({
+    ...embedded.tmuxTools(),
+    sessions: () =>
+      [...records.values()].map((r) => {
+        const target = routeOf(r);
+        return {
+          sessionId: r.sessionId,
+          state: r.state,
+          waitingFor: r.waitingFor,
+          updated: r.updated,
+          tmuxName: target.kind === 'owned' ? target.session : undefined,
+        };
+      }),
+    store: nodeWakeStore(config.home),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    log,
+  }).start();
 
   // Sessions started before the hooks were installed only show up as processes.
   const discovery = createDiscovery();
@@ -1171,6 +1192,7 @@ const shutdown = () => {
   stopWatcher();
   stopBrief();
   stopFork();
+  stopWake();
   for (const timer of timers) clearInterval(timer);
   timers = [];
   for (const id of [...notifications.keys()]) closeNotification(id, 'shutdown');

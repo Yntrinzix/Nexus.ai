@@ -214,6 +214,32 @@ class HookSweep(Threads):
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
 
+class Wake(Threads):
+    def prompt(self, sid, text):
+        env = dict(os.environ, NEXUS_HOME=str(self.home))
+        return subprocess.run([sys.executable, str(HOOK), "userpromptsubmit", "--agent", "cortex"],
+                              input=json.dumps({"session_id": sid, "prompt": text}), capture_output=True, text=True, env=env, timeout=20)
+
+    def test_AC11_open_defaults_to_wake_and_no_wake_turns_it_off(self):
+        self.assertTrue(threads.open_thread(A, B, now=NOW)["wake"])
+        self.assertFalse(threads.open_thread(A, X, now=NOW, wake=False)["wake"])
+        code, out, _ = self.cli(A, "thread", "open", "Parent", "--no-wake")
+        self.assertEqual(code, 0)
+        self.assertFalse(threads.load(out.split()[-1])["wake"])
+
+    def test_AC12_a_human_prompt_resets_the_turn_count_a_wake_prompt_does_not(self):
+        tid = self.open()
+        for n in range(threads.TURN_CAP):
+            threads.say(tid, A if n % 2 == 0 else B, "m", now=NOW)
+        self.prompt(B, "[nexus-wake %s] New message on this thread" % tid)
+        self.assertEqual(threads.load(tid)["since"], threads.TURN_CAP)
+        self.prompt(B, "")  # no text: unknown, so it cannot count as a human
+        self.assertEqual(threads.load(tid)["since"], threads.TURN_CAP)
+        self.prompt(B, "carry on please")
+        self.assertEqual(threads.load(tid)["since"], 0)
+        self.assertNotIn('"warn"', store.alerts_file(A).read_text())
+
+
 class Cli(Threads):
     def test_cli_flow_open_say_show_close(self):
         code, out, _ = self.cli(A, "thread", "open", B, "hello")

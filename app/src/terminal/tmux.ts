@@ -171,3 +171,29 @@ export const listPanesArgv = (socket: string): string[] => [
   '-F',
   '#{session_name} #{pane_pid} #{pane_tty}',
 ];
+
+const targetOk = (session: string) => SESSION_NAME.test(session);
+
+/** The pane's visible text, to see that nothing is changing before Nexus types into it. */
+export const capturePaneArgv = (socket: string, session: string): string[] => {
+  if (!targetOk(session)) throw new Error('invalid session name');
+  return [...baseArgs(socket), 'capture-pane', '-p', '-t', session];
+};
+
+/** Last keystroke time (epoch seconds) of each client attached to the session. */
+export const clientActivityArgv = (socket: string, session: string): string[] => {
+  if (!targetOk(session)) throw new Error('invalid session name');
+  return [...baseArgs(socket), 'list-clients', '-t', session, '-F', '#{client_activity}'];
+};
+
+/** Literal text, never key names: `-l` plus `--` so nothing in `text` is read as a tmux key or option. */
+export const sendTextArgv = (socket: string, session: string, text: string): string[] => {
+  if (!targetOk(session)) throw new Error('invalid session name');
+  if (!/^[\x20-\x7e]{1,300}$/.test(text)) throw new Error('unsafe text');
+  return [...baseArgs(socket), 'send-keys', '-t', session, '-l', '--', text];
+};
+
+export const sendEnterArgv = (socket: string, session: string): string[] => {
+  if (!targetOk(session)) throw new Error('invalid session name');
+  return [...baseArgs(socket), 'send-keys', '-t', session, 'Enter'];
+};

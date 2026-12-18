@@ -120,6 +120,10 @@ Quitting Terminal ends every agent in it, so there's no live tab left to focus. 
     Expected: refused as paused, amber chip on both cards; `thread resume` lets it continue.
     [ ]
 
+30. Restart Nexus on this build. With a child in a Nexus terminal sitting idle, run `nexus-fork thread open <child> "question"`. Do not touch the child. Within about 10s it types the `[nexus-wake t-...]` line and replies. Expect `wake.sent` in the app log.
+31. Repeat with `--no-wake`: the child must stay idle.
+32. Type half a prompt in the child, then open a thread to it: no nudge until you have been idle 60s.
+
 ## Results (2026-11-30, run by Archangel on Nexus.app, with real Copilot and Cortex tabs)
 
 | Steps | Result | Notes |

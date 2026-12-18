@@ -21,7 +21,8 @@ Sharing between sessions (notes are capped, delivered once on the receiver's nex
   nexus-fork inbox [--peek]              print unread notes and mark them read (--peek: leave them unread)
 
 Threads: two sessions talk without Archangel carrying messages (docs: app/docs/threads-spec.md):
-  nexus-fork thread open <who> ["<text>"]   open a thread with one session, optionally with a first message
+  nexus-fork thread open <who> ["<text>"] [--no-wake]   open a thread with one session, optionally with a first message;
+                                            the Nexus app starts an idle receiver's turn unless --no-wake
   nexus-fork thread say <id> "<text>"       send a message; the other side reads it on its next prompt
   nexus-fork thread close <id> "<resolution>"   end it; the resolution (what was decided) is required
   nexus-fork thread resume <id>             clear the turn-cap pause (Archangel's call)
@@ -493,11 +494,13 @@ def thread(args, me, name):
     """thread open|say|close|resume|list|show|sweep. Raises ValueError (usage, refusals); returns an exit code."""
     usage = "usage: nexus-fork thread open <who> [\"<text>\"] | say <id> \"<text>\" | close <id> \"<resolution>\" | resume <id> | list | show <id> | sweep"
     sub, rest = (args[0], args[1:]) if args else ("", [])
+    wake = "--no-wake" not in rest
+    rest = [a for a in rest if a != "--no-wake"]
     if sub == "open" and len(rest) in (1, 2):
         targets = resolve(rest[0], me)
         if len(targets) != 1:
             raise ValueError("a thread needs exactly one session; name one by id, prefix or title")
-        tid = family_thread.open_thread(me, targets[0])["id"]
+        tid = family_thread.open_thread(me, targets[0], wake=wake)["id"]
         if len(rest) == 2:
             family_thread.say(tid, me, rest[1])
         print("opened with %s: %s" % (name(targets[0]), tid))

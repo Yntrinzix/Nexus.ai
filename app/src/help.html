@@ -208,7 +208,10 @@
             <code class="font-mono text-xs">thread say</code>; each message arrives on the other session's next
             prompt. Closing needs a resolution (what was decided) and archives the thread; threads left idle for
             a day or whose sessions are gone close themselves, and archives are deleted after a week. After 10
-            messages a thread pauses (amber chip) until you run <code class="font-mono text-xs">thread resume</code>.
+            messages a thread pauses (amber chip) until you run <code class="font-mono text-xs">thread resume</code>. If the other session sits idle in a Nexus
+            terminal, Nexus types a fixed one-line nudge so it replies on its own (never the message text, and
+            never while you are typing); tabs in Terminal.app are not woken. Use
+            <code class="font-mono text-xs">--no-wake</code> on open to opt out.
           </li>
           <li>
             The new card shows <b>Parent session</b>. Click it to jump to the parent's terminal, or,

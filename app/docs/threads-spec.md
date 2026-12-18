@@ -57,3 +57,23 @@ Identity is the session `nexus-fork` finds from its environment, never a flag.
   typing into a pane cannot tell a permission prompt from a prompt. Phase 2 uses `inbox --wait`.
 - Threads of 3 or more: every message would fan out into N-1 agent turns. Human relay for now.
 - Writing the resolution into a ticket's `progress.md` or Knowledge: promotion stays Archangel's decision.
+
+## Phase 2: auto wake-up (Nexus app)
+
+The Nexus app watches for thread messages waiting for a session that runs in a Nexus tmux terminal and
+starts its turn, so nobody types "go". Threads wake by default; `thread open --no-wake` turns it off.
+
+- **AC11:** `thread open` stores `wake` (default true); `--no-wake` stores false.
+- **AC12:** the turn cap counts turns without Archangel. A prompt that is not a wake prompt resets the
+  count for that session's open threads; a wake prompt (`[nexus-wake t-xxxxxx] ...`), or a payload with
+  no prompt text, does not.
+- **AC13:** the app sends only when the agent is `idle`/`done` (not thinking, not asking), its record is
+  older than 5 s, nobody typed in the pane in the last 60 s, and the message was not already nudged
+  within 45 s. After 3 unanswered nudges it stops and puts a warn chip on the card.
+- **AC14:** only a message from the other member of an open thread with wake on counts.
+- **AC15:** the nudge is one fixed printable-ASCII line typed with `send-keys -l --` into an
+  `nx-xxxxxxxx` session; nothing from a message body is ever typed.
+- **AC16:** before typing, two pane captures 400 ms apart must match. Sessions outside the Nexus tmux
+  (Terminal.app tabs) are never woken; they keep the manual path.
+- Known gap: a draft typed more than 60 s ago and left unsent cannot be seen and would get the nudge
+  appended. Use `--no-wake` for a thread whose receiver you are working in.

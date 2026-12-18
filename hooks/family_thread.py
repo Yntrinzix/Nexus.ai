@@ -9,6 +9,7 @@ Pure stdlib, 0700/0600.
 """
 
 import os
+import re
 import secrets
 import sys
 import time
@@ -25,6 +26,8 @@ IDLE_S = 24 * 3600
 ARCHIVE_TTL_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 600
 RESOLUTION_MAX = 500
+# The Nexus app types this into an idle terminal to start its next turn (app/src/core/wake.ts keeps the same text).
+WAKE_PREFIX = re.compile(r"^\[nexus-wake t-[0-9a-f]{6}\]")
 
 
 def folder():
@@ -102,7 +105,7 @@ def refresh_alerts(sid):
     store.set_alerts(sid, "threads", items)
 
 
-def open_thread(me, other, now=None):
+def open_thread(me, other, now=None, wake=True):
     if not store.SESSION_ID.match(me or "") or not store.SESSION_ID.match(other or "") or me == other:
         raise ValueError("a thread needs two different valid session ids")
     with store._store_lock():
@@ -115,7 +118,7 @@ def open_thread(me, other, now=None):
         while path(tid).exists() or archive_path(tid).exists():
             tid = "t-" + secrets.token_hex(3)
         rec = {"id": tid, "members": [me, other], "opener": me, "createdAt": _ms(now), "updatedAt": _ms(now),
-               "state": "open", "seq": 0, "since": 0, "log": []}
+               "state": "open", "seq": 0, "since": 0, "wake": bool(wake), "log": []}
         store._write_json(path(tid), rec)
     for sid in rec["members"]:
         refresh_alerts(sid)
@@ -242,6 +245,28 @@ def threads_for(sid):
     return [r for r in _open_threads() if sid in r["members"]]
 
 
+def reset_turns(sid):
+    """A human prompt in `sid` clears the turn count of its open threads: the cap counts turns without Archangel."""
+    if not any(r.get("since", 0) for r in threads_for(sid)):
+        return
+    touched = set()
+    with store._store_lock():
+        for rec in threads_for(sid):
+            if rec.get("since", 0):
+                rec["since"] = 0
+                store._write_json(path(rec["id"]), rec)
+                touched.update(rec["members"])
+    for member in touched:
+        refresh_alerts(member)
+
+
+def _on_prompt(sid, payload):
+    prompt = payload.get("prompt")
+    if isinstance(prompt, str) and prompt.strip() and not WAKE_PREFIX.match(prompt.lstrip()):
+        reset_turns(sid)
+    return _throttled_sweep(sid, payload)
+
+
 def _throttled_sweep(sid, payload):
     marker = folder() / ".sweep"
     try:
@@ -256,4 +281,4 @@ def _throttled_sweep(sid, payload):
     return []
 
 
-PROVIDES = {"prompt": _throttled_sweep}
+PROVIDES = {"prompt": _on_prompt}
