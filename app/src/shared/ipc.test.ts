@@ -245,6 +245,38 @@ describe('createIpcHandlers', () => {
     expect(copy).not.toHaveBeenCalled();
   });
 
+  describe('links drawn in the Tree', () => {
+    const pairing = (code = 0) => ({ pair: vi.fn(async (_args: string[]) => code) });
+
+    it('AC24: setLink asks for a link between two different valid ids, and maps the exit code', async () => {
+      const { deps } = setup();
+      const ok = pairing(0);
+      expect(await createIpcHandlers({ ...deps, ...ok }).setLink('a', 'b')).toBe('ok');
+      expect(ok.pair).toHaveBeenCalledWith(['link', 'a', 'b']);
+      expect(await createIpcHandlers({ ...deps, ...pairing(3) }).setLink('a', 'b')).toBe('full');
+      expect(await createIpcHandlers({ ...deps, ...pairing(1) }).setLink('a', 'b')).toBe('error');
+    });
+
+    it('AC25: setLink never reaches the script for bad, equal or unsent ids', async () => {
+      const { deps } = setup();
+      const none = pairing(0);
+      const h = createIpcHandlers({ ...deps, ...none });
+      expect(await h.setLink('a', 'a')).toBe('invalid');
+      expect(await h.setLink('../x', 'b')).toBe('invalid');
+      expect(await h.setLink('a', 42)).toBe('invalid');
+      expect(await h.unlinkSession('../x')).toBe('invalid');
+      expect(none.pair).not.toHaveBeenCalled();
+      expect(await createIpcHandlers(deps).setLink('a', 'b')).toBe('error');
+    });
+
+    it('AC26: unlinkSession drops all of that session’s links', async () => {
+      const { deps } = setup();
+      const ok = pairing(0);
+      expect(await createIpcHandlers({ ...deps, ...ok }).unlinkSession('a')).toBe('ok');
+      expect(ok.pair).toHaveBeenCalledWith(['unlink', 'a']);
+    });
+  });
+
   describe('saved sessions', () => {
     const savedStore = (initial: SavedSession[] = []) => {
       let list = initial;

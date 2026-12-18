@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { TreeGraph } from '../core/tree';
 import {
   borderDistance,
+  connectedPair,
   handleToward,
   hubsOf,
   layoutTree,
   spokeEnd,
+  spokeOwners,
   withTalking,
 } from './tree-view';
 
@@ -197,5 +199,28 @@ describe('withTalking', () => {
 
   it('AC20: a talker not on show adds nothing', () => {
     expect(withTalking(family, [{ from: 'gone', to: 'p', at: 1 }], nodes, style)).toEqual(family);
+  });
+});
+
+describe('drawing and deleting links', () => {
+  const cards = new Set(['a', 'b']);
+
+  it('AC27: a line dragged between two different cards becomes a link request', () => {
+    expect(connectedPair({ source: 'a', target: 'b' }, cards)).toEqual(['a', 'b']);
+  });
+
+  it('AC28: a drop on itself, on a hub, or on nothing asks for nothing', () => {
+    expect(connectedPair({ source: 'a', target: 'a' }, cards)).toBeNull();
+    expect(connectedPair({ source: 'a', target: 'hub:0' }, cards)).toBeNull();
+    expect(connectedPair({ source: 'a', target: 'zzz' }, cards)).toBeNull();
+  });
+
+  it('AC29: deleting a spoke unlinks the card on it; talk lines and branch lines are not links', () => {
+    const edges = [
+      { id: 'a~hub:0', source: 'a', target: 'hub:0' },
+      { id: 'talk:a~b', source: 'a', target: 'b' },
+      { id: 'b-c', source: 'b', target: 'c' },
+    ];
+    expect(spokeOwners(edges)).toEqual(['a']);
   });
 });

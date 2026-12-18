@@ -17,6 +17,8 @@ Sharing between sessions (notes are capped, delivered once on the receiver's nex
   nexus-fork note <who> "<text>"         who: parent | family | linked | a session id, id prefix or title
   nexus-fork link <who>                  link this session with another, both ways (Archangel asks for it)
   nexus-fork unlink [<who>]              drop one link, or all of this session's links
+  nexus-fork pair link <id> <id>         link two sessions by id (the Nexus Tree draws this; exit 3 when one has 4 links)
+  nexus-fork pair unlink <id> [<id>]     drop one link between two sessions, or all of one session's links
   nexus-fork family                      show parent, siblings, branches and links
   nexus-fork inbox [--peek]              print unread notes and mark them read (--peek: leave them unread)
 
@@ -554,6 +556,33 @@ def deliver(targets, me, my_title, text, kind, name):
     return sent
 
 
+def pair(args):
+    """pair link <a> <b> / pair unlink <a> [<b>]: what the app does when Archangel draws or deletes a line."""
+    usage = "usage: nexus-fork pair link <id> <id> | pair unlink <id> [<id>]"
+    action = args[0] if args else ""
+    ids = args[1:]
+    if action not in ("link", "unlink") or not (len(ids) == 2 if action == "link" else len(ids) in (1, 2)):
+        print("nexus-fork: " + usage, file=sys.stderr)
+        return 2
+    if any(not SESSION_ID.match(i) for i in ids) or (action == "link" and ids[0] == ids[1]):
+        print("nexus-fork: need valid session ids, and two different ones to link", file=sys.stderr)
+        return 2
+    touched = set(ids) | (set(family_store.linked(ids[0])) if action == "unlink" and len(ids) == 1 else set())
+    try:
+        if action == "link":
+            family_store.link(ids[0], ids[1])
+        else:
+            family_store.unlink(ids[0], ids[1] if len(ids) == 2 else None)
+    except ValueError as error:
+        print("nexus-fork: %s" % error, file=sys.stderr)
+        return 3 if "links; unlink one first" in str(error) else 2
+    titles = known_sessions()
+    for sid in touched:
+        family_store.refresh_link_alerts(sid, titles)
+    print("%sed" % action)
+    return 0
+
+
 SHARE = ("report", "note", "link", "unlink", "family", "inbox", "thread")
 
 
@@ -571,6 +600,8 @@ def main(argv=None):
             print("nexus-fork: --cwd needs an existing folder", file=sys.stderr)
             return 2
         cwd = os.path.abspath(os.path.expanduser(cwd))
+    if args and args[0] == "pair":
+        return pair(args[1:])
     if args and args[0] in SHARE:
         record = find_session()
         if not record or not SESSION_ID.match(str(record.get("sessionId") or "")):

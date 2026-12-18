@@ -251,5 +251,45 @@ class Cli(unittest.TestCase):
         self.assertIn("not found", err.getvalue())
 
 
+class Pair(unittest.TestCase):
+    """AC21-AC23: the app links two sessions for Archangel, with no session of its own to speak for."""
+
+    A, B, C = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002", "cccccccc-0000-4000-8000-000000000003"
+
+    def links(self, home):
+        return json.loads((home.home / "links.json").read_text())
+
+    def test_AC21_pair_link_is_symmetric_and_needs_no_session_record(self):
+        with Home(), mock.patch.object(fork, "find_session", side_effect=AssertionError("no session needed")):
+            code, out, _ = run(["pair", "link", self.A, self.B])
+            self.assertEqual(code, 0)
+            self.assertIn("linked", out)
+            home = Path(os.environ["NEXUS_HOME"])
+            table = json.loads((home / "links.json").read_text())
+        self.assertEqual(table, {self.A: [self.B], self.B: [self.A]})
+
+    def test_AC22_pair_unlink_drops_one_link_or_all_of_a_sessions_links(self):
+        with Home() as h:
+            run(["pair", "link", self.A, self.B])
+            run(["pair", "link", self.A, self.C])
+            self.assertEqual(run(["pair", "unlink", self.A, self.B])[0], 0)
+            self.assertEqual(self.links(h), {self.A: [self.C], self.C: [self.A]})
+            self.assertEqual(run(["pair", "unlink", self.A])[0], 0)
+            self.assertEqual(self.links(h), {})
+            self.assertEqual(run(["pair", "unlink", self.A])[0], 0, "nothing to drop is not an error")
+
+    def test_AC23_pair_refuses_bad_ids_self_links_and_a_full_session(self):
+        with Home() as h:
+            for argv in (["pair", "link", self.A, self.A], ["pair", "link", "../x", self.B], ["pair", "link", self.A],
+                         ["pair", "nope", self.A, self.B], ["pair"]):
+                self.assertEqual(run(argv)[0], 2, argv)
+            self.assertFalse((h.home / "links.json").exists())
+            for n in range(4):
+                run(["pair", "link", self.A, "dddddddd-0000-4000-8000-00000000000%d" % n])
+            code, _, err = run(["pair", "link", self.A, self.B])
+            self.assertEqual(code, 3)
+            self.assertIn("4 links", err)
+
+
 if __name__ == "__main__":
     unittest.main()
