@@ -13,7 +13,7 @@ import { resumeCommand } from '../core/discover';
 import type { DocLinkGroup } from '../core/docs';
 import type { ActionTarget } from '../core/owned';
 import type { SessionRecord } from '../core/record';
-import { removeSaved, type SavedSession, upsertSaved } from '../core/saved';
+import { applySavedEdit, removeSaved, type SavedSession, upsertSaved } from '../core/saved';
 import type { Talking } from '../core/talking';
 import type { TreeGraph } from '../core/tree';
 import type { FocusResult, Permission } from '../terminal/adapter';
@@ -43,6 +43,7 @@ export const CH = {
   listSaved: 'saved:list',
   openSaved: 'saved:open',
   removeSaved: 'saved:remove',
+  editSaved: 'saved:edit',
   setLink: 'link:set',
   unlinkSession: 'link:unlink',
   close: 'session:close',
@@ -526,6 +527,18 @@ export const createIpcHandlers = (deps: IpcDeps) => {
     /** Archangel deleted a card's line: all of its links go. */
     unlinkSession: async (id: unknown): Promise<LinkReply> =>
       isSessionId(id) ? pairReply(['unlink', id]) : 'invalid',
+    /** Pin, unpin, add or remove a tag on a saved entry. */
+    editSaved: (id: unknown, change: unknown): boolean => {
+      const list = deps.listSaved?.() ?? [];
+      const next = isSessionId(id) ? applySavedEdit(list, id, change) : null;
+      if (!next || !deps.storeSaved) return false;
+      try {
+        deps.storeSaved(next);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     removeSaved: (id: unknown): boolean => {
       const list = deps.listSaved?.() ?? [];
       if (!isSessionId(id) || !list.some((saved) => saved.id === id) || !deps.storeSaved)

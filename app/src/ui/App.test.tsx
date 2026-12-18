@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RowView } from '../core/board';
 import type { BriefPush } from '../core/brief';
 import type { DocLinkGroup } from '../core/docs';
-import type { SavedSession } from '../core/saved';
+import { applySavedEdit, type SavedEdit, type SavedSession } from '../core/saved';
 import type { NexusApi } from '../preload';
 import type {
   BoardPush,
@@ -158,6 +158,12 @@ const setup = async (startOn: string | null = 'Sessions') => {
     openSaved: vi.fn(async (_id: string): Promise<OpenSavedReply> => 'opened'),
     setLink: vi.fn(async (_a: string, _b: string): Promise<LinkReply> => 'ok'),
     unlinkSession: vi.fn(async (_id: string): Promise<LinkReply> => 'ok'),
+    editSaved: vi.fn(async (id: string, edit: SavedEdit) => {
+      const next = applySavedEdit(saved, id, edit);
+      const changed = next !== null;
+      if (next) saved = next;
+      return changed;
+    }),
     removeSaved: vi.fn(async (id: string) => {
       const before = saved.length;
       saved = saved.filter((entry) => entry.id !== id);
@@ -1007,6 +1013,35 @@ describe('renderer', () => {
       await settle();
       expect(api.openSaved).toHaveBeenCalledWith('a');
       expect(document.querySelector('.toast')?.textContent).toBe('Reopened in a new terminal');
+    });
+
+    it('AC37: pinning moves a row to the top, and a tag is searchable and removable', async () => {
+      const { api, send } = await setup();
+      await send(
+        board([
+          row('a', { resume: 'copilot --resume=a' }),
+          row('b', { resume: 'copilot --resume=b' }),
+        ]),
+      );
+      await api.saveSession('a');
+      await api.saveSession('b');
+      fireEvent.click(tab('Saved sessions'));
+      await settle();
+      expect(rows()).toEqual(['b', 'a']);
+      fireEvent.click(screen.getByRole('button', { name: 'Pin title-a' }));
+      await settle();
+      expect(rows()).toEqual(['a', 'b']);
+      const input = screen.getByLabelText('Add tag to title-b');
+      fireEvent.change(input, { target: { value: 'zespri' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await settle();
+      fireEvent.change(screen.getByLabelText('Search saved sessions'), {
+        target: { value: 'zespri' },
+      });
+      expect(rows()).toEqual(['b']);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove tag zespri from title-b' }));
+      await settle();
+      expect(rows()).toEqual([]);
     });
 
     it('Remove asks first; Cancel keeps it, Confirm removes it', async () => {

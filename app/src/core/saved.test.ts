@@ -2,7 +2,19 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MAX_SAVED, parseSaved, removeSaved, type SavedSession, upsertSaved } from './saved';
+import {
+  addTag,
+  cleanTag,
+  MAX_SAVED,
+  MAX_TAGS,
+  parseSaved,
+  removeSaved,
+  removeTag,
+  type SavedSession,
+  setPinned,
+  sortSaved,
+  upsertSaved,
+} from './saved';
 import { readSaved, writeSaved } from './saved-file';
 
 const entry = (id: string, extra: Partial<SavedSession> = {}): SavedSession => ({
@@ -102,5 +114,52 @@ describe('readSaved / writeSaved', () => {
     writeFileSync(blocker, '');
     expect(() => writeSaved(path.join(blocker, 'saved.json'), [])).toThrow();
     expect(readdirSync(folder)).toEqual(['file']);
+  });
+});
+
+describe('pins and tags', () => {
+  it('AC30: pinned entries sort first, each group keeping its order', () => {
+    const list = [
+      entry('a'),
+      entry('b', { pinned: true }),
+      entry('c'),
+      entry('d', { pinned: true }),
+    ];
+    expect(sortSaved(list).map((e) => e.id)).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('AC31: setPinned changes only that entry; an unknown id changes nothing', () => {
+    const list = [entry('a'), entry('b')];
+    expect(setPinned(list, 'b', true)[1]?.pinned).toBe(true);
+    expect(setPinned(list, 'b', true)[0]?.pinned).toBeUndefined();
+    expect(setPinned(list, 'zzz', true)).toEqual(list);
+  });
+
+  it('AC32: a tag is trimmed, flattened and capped; blank ones are refused', () => {
+    expect(cleanTag('  need   review\n ')).toBe('need review');
+    expect(cleanTag('   ')).toBe('');
+    expect(cleanTag('x'.repeat(100))).toHaveLength(24);
+  });
+
+  it('AC33: addTag ignores duplicates in any case and stops at MAX_TAGS; removeTag drops one', () => {
+    let list = [entry('a')];
+    list = addTag(list, 'a', 'Zespri');
+    expect(addTag(list, 'a', 'zespri')).toEqual(list);
+    expect(addTag(list, 'a', ' ')).toEqual(list);
+    for (let i = 0; i < MAX_TAGS + 3; i++) list = addTag(list, 'a', `t${i}`);
+    expect(list[0]?.tags).toHaveLength(MAX_TAGS);
+    expect(removeTag(list, 'a', 'zespri')[0]?.tags).not.toContain('Zespri');
+  });
+
+  it('AC34: saving a session again keeps its pin and tags', () => {
+    const before = [entry('a', { pinned: true, tags: ['x'] })];
+    const after = upsertSaved(before, entry('a', { title: 'new' }));
+    expect(after[0]).toMatchObject({ title: 'new', pinned: true, tags: ['x'] });
+  });
+
+  it('AC35: a file with bad pin or tag values loads clean', () => {
+    const raw = JSON.stringify([entry('a', { pinned: 'yes', tags: ['ok', 3, '', 'ok'] } as never)]);
+    expect(parseSaved(raw)[0]).toMatchObject({ tags: ['ok'] });
+    expect(parseSaved(raw)[0]?.pinned).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import { ArrowDownUp, Pin, Plus, Radar, ScanEye, Search, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BriefPush } from '../core/brief';
-import type { SavedSession } from '../core/saved';
+import type { SavedEdit, SavedSession } from '../core/saved';
 import type { TreeGraph } from '../core/tree';
 import type { NexusApi } from '../preload';
 import type {
@@ -447,6 +447,15 @@ export function App({ api }: { api: NexusApi }) {
     }
   };
 
+  const editSaved = async (id: string, change: SavedEdit) => {
+    try {
+      if (!(await api.editSaved(id, change))) show('Could not change that saved session');
+      setSaved(await api.listSaved());
+    } catch {
+      show('Could not change that saved session');
+    }
+  };
+
   const removeSaved = async (id: string) => {
     try {
       show((await api.removeSaved(id)) ? 'Removed from Saved sessions' : 'Could not remove it');
@@ -613,6 +622,7 @@ export function App({ api }: { api: NexusApi }) {
               items={saved}
               onOpen={(id) => void openSaved(id)}
               onRemove={(id) => void removeSaved(id)}
+              onEdit={(id, change) => void editSaved(id, change)}
             />
           ) : tab === 'brief' ? (
             <BriefCard

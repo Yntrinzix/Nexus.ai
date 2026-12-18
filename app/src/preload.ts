@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { BriefPush } from './core/brief';
 import type { DocLinkGroup } from './core/docs';
-import type { SavedSession } from './core/saved';
+import type { SavedEdit, SavedSession } from './core/saved';
 import {
   type BoardPush,
   type BranchReply,
@@ -100,6 +100,8 @@ const api = {
   listSaved: (): Promise<SavedSession[]> => ipcRenderer.invoke(CH.listSaved),
   /** Focuses the saved session's tab, or opens a new terminal resuming it. */
   openSaved: (id: string): Promise<OpenSavedReply> => ipcRenderer.invoke(CH.openSaved, id),
+  editSaved: (id: string, change: SavedEdit): Promise<boolean> =>
+    ipcRenderer.invoke(CH.editSaved, id, change),
   removeSaved: (id: string): Promise<boolean> => ipcRenderer.invoke(CH.removeSaved, id),
   /** Links two sessions, as if by `nexus-fork pair link`. */
   setLink: (a: string, b: string): Promise<LinkReply> => ipcRenderer.invoke(CH.setLink, a, b),
