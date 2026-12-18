@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { RowView } from './board';
 import type { Ledger, LineageEntry } from './lineage';
-import { buildTree, hideInactive, inactiveCounts, linkGroups, parseLinks, viewOf } from './tree';
+import {
+  buildTree,
+  groupOf,
+  hideInactive,
+  inactiveCounts,
+  linkGroups,
+  parseLinks,
+  viewOf,
+  workOf,
+} from './tree';
 
 const row = (id: string, over: Partial<RowView> = {}) =>
   ({ id, agent: 'cortex', label: `live-${id}`, gone: false, parent: null, ...over }) as RowView;
@@ -237,5 +246,32 @@ describe('link edges', () => {
   it('parseLinks keeps only string lists', () => {
     expect(parseLinks('{"a":["b",1],"c":"d"}')).toEqual({ a: ['b'] });
     expect(parseLinks('[]')).toEqual({});
+  });
+});
+
+describe('groupOf', () => {
+  it('AC38: live sessions group by repo; a closed one joins its neighbour; strays get ""', () => {
+    const graph = buildTree({ p: entry(), c: entry('p'), lone: entry() }, [
+      row('c', { repo: 'zespri-ui' }),
+      row('x', { repo: 'nexus' }),
+    ]);
+    const groups = groupOf(graph);
+    expect(groups.get('c')).toBe('zespri-ui');
+    expect(groups.get('p')).toBe('zespri-ui');
+    expect(groups.get('x')).toBe('nexus');
+  });
+
+  it('AC38b: a session with no repo is in the "" group', () => {
+    expect(groupOf(buildTree({}, [row('a')])).get('a')).toBe('');
+  });
+});
+
+describe('workOf', () => {
+  it('AC42: ticket wins, then a known project, then a non-hub repo, else nothing', () => {
+    expect(workOf({ branch: 'feature/mcsbau-117-fix', repo: '.copilot' })).toBe('MCSBAU-117');
+    expect(workOf({ label: 'Working on MCS27-12', repo: '.copilot' })).toBe('MCS27-12');
+    expect(workOf({ label: 'Nexus (branch 2)', repo: '.copilot' })).toBe('nexus');
+    expect(workOf({ label: 'misc', repo: 'billing' })).toBe('billing');
+    expect(workOf({ label: 'misc', repo: '.copilot' })).toBe('');
   });
 });

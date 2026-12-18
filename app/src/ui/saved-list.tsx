@@ -1,6 +1,6 @@
-import { BookmarkPlus, Search, SquareArrowOutUpRight, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Pin, Search, SquareArrowOutUpRight, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import type { SavedSession } from '../core/saved';
+import { type SavedEdit, type SavedSession, sortSaved, TAG_MAX } from '../core/saved';
 import { AGENT_NAME } from '../view';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -11,9 +11,13 @@ export const SAVED_EMPTY_TEXT = 'No saved sessions yet';
 export const matchesSaved = (saved: SavedSession, query: string) => {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  return [saved.title, saved.repo, saved.cwd, AGENT_NAME[saved.agent] ?? saved.agent].some(
-    (field) => field.toLowerCase().includes(needle),
-  );
+  return [
+    saved.title,
+    saved.repo,
+    saved.cwd,
+    AGENT_NAME[saved.agent] ?? saved.agent,
+    ...(saved.tags ?? []),
+  ].some((field) => field.toLowerCase().includes(needle));
 };
 
 const savedOn = (iso: string) => {
@@ -27,15 +31,17 @@ export function SavedList({
   items,
   onOpen,
   onRemove,
+  onEdit,
 }: {
   items: SavedSession[];
   onOpen: (id: string) => void;
   onRemove: (id: string) => void;
+  onEdit: (id: string, change: SavedEdit) => void;
 }) {
   const [query, setQuery] = useState('');
   // Remove is two clicks: the first arms it on that row only.
   const [arming, setArming] = useState<string | null>(null);
-  const visible = items.filter((saved) => matchesSaved(saved, query));
+  const visible = sortSaved(items).filter((saved) => matchesSaved(saved, query));
 
   return (
     <section aria-label="Saved sessions" className="saved flex flex-col gap-3">
@@ -104,6 +110,34 @@ export function SavedList({
                 <p className="truncate font-mono text-[10px] text-muted-foreground/70">
                   {saved.command}
                 </p>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  {(saved.tags ?? []).map((tag) => (
+                    <Badge key={tag} variant="outline" className="gap-1 text-[10px]">
+                      {tag}
+                      <button
+                        type="button"
+                        aria-label={`Remove tag ${tag} from ${saved.title}`}
+                        onClick={() => onEdit(saved.id, { kind: 'removeTag', tag })}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </Badge>
+                  ))}
+                  <input
+                    aria-label={`Add tag to ${saved.title}`}
+                    placeholder="+ tag"
+                    maxLength={TAG_MAX}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return;
+                      const input = event.currentTarget;
+                      if (input.value.trim())
+                        onEdit(saved.id, { kind: 'addTag', tag: input.value });
+                      input.value = '';
+                    }}
+                    className="h-5 w-16 rounded border border-transparent bg-transparent px-1 text-[10px] outline-none placeholder:text-muted-foreground/60 focus:border-input"
+                  />
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 {arming === saved.id ? (
@@ -130,6 +164,15 @@ export function SavedList({
                   </>
                 ) : (
                   <>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`${saved.pinned ? 'Unpin' : 'Pin'} ${saved.title}`}
+                      aria-pressed={saved.pinned === true}
+                      onClick={() => onEdit(saved.id, { kind: 'pin', pinned: !saved.pinned })}
+                    >
+                      <Pin className={saved.pinned ? 'size-3.5 fill-current' : 'size-3.5'} />
+                    </Button>
                     <Button
                       size="sm"
                       variant="secondary"

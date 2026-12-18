@@ -1039,6 +1039,9 @@ const registerIpc = () => {
   ipcMain.handle(CH.unlinkSession, (event, id: unknown) =>
     trusted(event) ? handlers.unlinkSession(id) : 'invalid',
   );
+  ipcMain.handle(CH.editSaved, (event, id: unknown, change: unknown) =>
+    trusted(event) ? handlers.editSaved(id, change) : false,
+  );
   ipcMain.handle(CH.removeSaved, (event, id: unknown) =>
     trusted(event) ? handlers.removeSaved(id) : false,
   );

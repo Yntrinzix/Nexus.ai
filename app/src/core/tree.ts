@@ -12,6 +12,8 @@ export interface TreeNode {
   agent: string;
   /** Live: open on the board now. Closed: only in the ledger, resumable from the node. */
   live: boolean;
+  /** Live sessions only: the repo it works in, for grouping. */
+  repo?: string;
   /** The pinned Overlord session, tagged on its card. */
   overlord?: boolean;
   /** Closed nodes only: the live sessions whose family pulled this one in. */
@@ -172,6 +174,7 @@ export const buildTree = (
       label: row?.label || labelOf(ledger, id),
       agent: row?.agent || ledger[id]?.agent || '',
       live: row !== undefined,
+      ...(row && workOf(row) ? { repo: workOf(row) } : {}),
       ...(id === pinned?.id ? { overlord: true } : {}),
       ...(row ? {} : { owners: [...(owners.get(id) ?? [])].sort() }),
     };
@@ -249,4 +252,52 @@ export const hideInactive = (graph: TreeGraph, hidden: ReadonlySet<string>): Tre
   for (const edge of graph.edges)
     if (isLink(edge) && shown.has(edge.source) && shown.has(edge.target)) edges.push(edge);
   return { nodes: graph.nodes.filter((node) => shown.has(node.id)), edges };
+};
+
+/**
+ * The group each node is drawn in: a live session's work (ticket, project or repo), and a closed one takes its neighbour's.
+ * Anything left over, or a session with no repo, is in the '' group.
+ */
+const TICKET = /\b(MCS(?:BAU)?\d*-\d+)\b/i;
+const PROJECTS = ['nexus', 'qriousgpt', 'zespri', 'sigma', 'cortex'];
+
+/**
+ * What a session is working on: its ticket id, else its repo unless that is just a hub folder (a dot
+ * folder), else a known project named in its branch or title, else nothing.
+ */
+export const workOf = (row: {
+  ticket?: string;
+  branch?: string;
+  label?: string;
+  repo?: string;
+}): string => {
+  const text = [row.ticket, row.branch, row.label, row.repo].filter(Boolean).join(' ');
+  const ticket = TICKET.exec(text);
+  if (ticket) return (ticket[1] as string).toUpperCase();
+  if (row.repo && !row.repo.startsWith('.')) return row.repo;
+  const lower = text.toLowerCase();
+  return PROJECTS.find((name) => lower.includes(name)) ?? '';
+};
+
+export const groupOf = (graph: TreeGraph): Map<string, string> => {
+  const groups = new Map<string, string>();
+  for (const node of graph.nodes) if (node.live) groups.set(node.id, node.repo ?? '');
+  const near = new Map<string, string[]>();
+  for (const { source, target } of graph.edges) {
+    near.set(source, [...(near.get(source) ?? []), target]);
+    near.set(target, [...(near.get(target) ?? []), source]);
+  }
+  let frontier = [...groups.keys()];
+  while (frontier.length > 0) {
+    const next: string[] = [];
+    for (const id of frontier)
+      for (const other of near.get(id) ?? [])
+        if (!groups.has(other)) {
+          groups.set(other, groups.get(id) as string);
+          next.push(other);
+        }
+    frontier = next;
+  }
+  for (const node of graph.nodes) if (!groups.has(node.id)) groups.set(node.id, '');
+  return groups;
 };

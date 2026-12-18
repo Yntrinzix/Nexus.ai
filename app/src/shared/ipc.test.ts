@@ -416,6 +416,25 @@ describe('createIpcHandlers', () => {
       expect(title.length).toBe(TITLE_MAX);
     });
 
+    it('AC36: editSaved pins and tags only a saved entry, and rejects odd edits', () => {
+      const store = savedStore([kept('a')]);
+      const { deps } = setup();
+      const h = createIpcHandlers({ ...deps, ...store });
+      expect(h.editSaved('a', { kind: 'pin', pinned: true })).toBe(true);
+      expect(h.editSaved('a', { kind: 'addTag', tag: 'ready' })).toBe(true);
+      expect(h.listSaved()[0]).toMatchObject({ pinned: true, tags: ['ready'] });
+      expect(h.editSaved('a', { kind: 'removeTag', tag: 'ready' })).toBe(true);
+      expect(h.listSaved()[0]?.tags).toEqual([]);
+      const writes = store.storeSaved.mock.calls.length;
+      expect(h.editSaved('nope', { kind: 'pin', pinned: true })).toBe(false);
+      expect(h.editSaved('../x', { kind: 'pin', pinned: true })).toBe(false);
+      expect(h.editSaved('a', { kind: 'addTag', tag: '   ' })).toBe(false);
+      expect(h.editSaved('a', { kind: 'pin', pinned: 'yes' })).toBe(false);
+      expect(h.editSaved('a', { kind: 'rm -rf' })).toBe(false);
+      expect(h.editSaved('a', null)).toBe(false);
+      expect(store.storeSaved.mock.calls).toHaveLength(writes);
+    });
+
     it('removeSaved removes only that entry; unknown ids store nothing', () => {
       const store = savedStore([kept('a'), kept('b')]);
       const { deps } = setup();
