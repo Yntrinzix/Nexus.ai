@@ -138,7 +138,7 @@ export const groupBoxes = (nodes: readonly FlowNode[], groups: ReadonlyMap<strin
     const y = Math.min(...members.map((n) => n.position.y)) - GROUP_PAD - GROUP_HEADER;
     const right = Math.max(...members.map((n) => n.position.x + sizeOf(n).width)) + GROUP_PAD;
     const bottom = Math.max(...members.map((n) => n.position.y + sizeOf(n).height)) + GROUP_PAD;
-    return { label, x, y, width: right - x, height: bottom - y };
+    return { label, x, y, width: right - x, height: bottom - y, count: members.length };
   });
 };
 
@@ -466,11 +466,35 @@ function SessionNode({ data }: NodeProps<FlowNode>) {
   );
 }
 
-function GroupNode({ data }: NodeProps<Node<{ label: string }>>) {
+/** A steady hue per label, so each group keeps its colour from run to run. */
+export const hueOf = (label: string) => {
+  let hash = 0;
+  for (const char of label) hash = (hash * 31 + char.charCodeAt(0)) % 360;
+  return label ? hash : 215;
+};
+
+function GroupNode({ data }: NodeProps<Node<{ label: string; count: number }>>) {
+  const hue = hueOf(data.label);
+  const tone = (alpha: number, light = 62) => `hsl(${hue} 70% ${light}% / ${alpha})`;
   return (
-    <div className="group-box pointer-events-none h-full w-full rounded-2xl border border-dashed border-border bg-card/20">
-      <span className="absolute top-2 left-4 text-xs font-medium tracking-wide text-muted-foreground">
+    <div
+      className="group-box pointer-events-none h-full w-full rounded-3xl"
+      style={{
+        background: `linear-gradient(180deg, ${tone(0.1)} 0%, ${tone(0.03)} 60%, ${tone(0.015)} 100%)`,
+        border: `1px solid ${tone(0.22)}`,
+        boxShadow: `inset 0 1px 0 ${tone(0.18, 80)}, 0 0 40px -12px ${tone(0.25)}`,
+      }}
+    >
+      <span
+        className="absolute top-3 left-4 flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold tracking-wide"
+        style={{ background: tone(0.14), color: tone(1, 78), border: `1px solid ${tone(0.25)}` }}
+      >
+        <span
+          className="size-2 rounded-full"
+          style={{ background: tone(1), boxShadow: `0 0 8px ${tone(0.8)}` }}
+        />
         {data.label}
+        <span style={{ color: tone(0.7, 78) }}>{data.count}</span>
       </span>
     </div>
   );
@@ -605,7 +629,7 @@ export function TreeView({
           width: box.width,
           height: box.height,
           measured: { width: box.width, height: box.height },
-          data: { label: box.label || 'Other' },
+          data: { label: box.label || 'Other', count: box.count },
           zIndex: -1,
           draggable: false,
           connectable: false,
